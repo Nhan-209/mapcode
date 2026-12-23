@@ -15,6 +15,8 @@ def run_cmd(args, stdin_text=None, cwd=None):
         args,
         input=stdin_text,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         capture_output=True,
         cwd=cwd,
         timeout=30,
