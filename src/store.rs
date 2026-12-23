@@ -4,7 +4,7 @@ use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
 
 pub use crate::parser::{
-    parse_file_result, Entrypoint, FileHighlight, FileInfo, FileKind, ImportItem,
+    parse_file_result, Entrypoint, FileInfo, FileKind, ImportItem,
     ParsedFileResult, SupportedLanguage, Symbol, SymbolKind, SymbolRef, TypeRelation,
 };
 
@@ -872,10 +872,7 @@ fn path_suffix_matches(full_key: &str, query: &str) -> bool {
         return true;
     }
     let key_suffix = format!("/{}", full_key.trim_start_matches('/'));
-    if query.ends_with(&key_suffix) {
-        return true;
-    }
-    false
+    query.ends_with(&key_suffix)
 }
 
 fn score_match(query: &str, target: &str) -> Option<u32> {

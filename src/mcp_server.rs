@@ -4,10 +4,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use crate::architecture::get_architecture_tree;
 use crate::dependency::get_file_dependencies;
-use crate::entrypoint::get_categorized_entrypoints;
 use crate::impact::compute_impact;
+use crate::locator::{locate_files, DEFAULT_LOCATE_LIMIT};
+use crate::repo_map::{build_repo_map, format_repo_map_text, DEFAULT_MAP_BUDGET_TOKENS};
 use crate::store::CodeStore;
 use crate::type_graph::get_type_hierarchy;
 use crate::watcher::{strip_unc_prefix, WatcherHandle};
@@ -79,21 +79,18 @@ fn url_decode(s: &str) -> String {
 pub fn extract_workspace_from_init(params: Option<&Value>) -> Option<PathBuf> {
     let params = params?;
 
-    // 1. Try rootUri
     if let Some(uri) = params.get("rootUri").and_then(|v| v.as_str()) {
         if let Some(path) = uri_to_path(uri) {
             return Some(path);
         }
     }
 
-    // 2. Try rootPath
     if let Some(p) = params.get("rootPath").and_then(|v| v.as_str()) {
         if !p.is_empty() {
             return Some(PathBuf::from(p));
         }
     }
 
-    // 3. Try workspaceFolders
     if let Some(folders) = params.get("workspaceFolders").and_then(|v| v.as_array()) {
         if let Some(first) = folders.first() {
             if let Some(uri) = first.get("uri").and_then(|v| v.as_str()) {
@@ -107,121 +104,31 @@ pub fn extract_workspace_from_init(params: Option<&Value>) -> Option<PathBuf> {
     None
 }
 
-#[allow(dead_code)]
+/// Returns the 5 slim, Antigravity-pure, compact-text-first MCP tool definitions.
 pub fn get_tools_list() -> Value {
     json!([
         {
-            "name": "set_workspace",
-            "description": "Switch or re-index the active workspace directory. Allows AI to instantly analyze ANY project on your machine with ZERO manual config changes.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "path": {
-                        "type": "string",
-                        "description": "Directory path of the project to analyze (e.g. 'D:/laptrinh/duan/my_app' or '.')"
-                    }
-                },
-                "required": ["path"]
-            }
-        },
-        {
-            "name": "get_file_outline",
-            "description": "Get structured outline of symbols (functions, classes, structs, traits, methods) in a file with line numbers and signatures.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "path": {
-                        "type": "string",
-                        "description": "Relative path to the file within the project (e.g. 'src/main.rs')"
-                    },
-                    "format": {
-                        "type": "string",
-                        "enum": ["json", "text"],
-                        "description": "Use 'text' for a compact line-per-symbol outline (~90% fewer tokens). Default 'json'."
-                    },
-                    "workspace_path": {
-                        "type": "string",
-                        "description": "Optional workspace root directory to switch to before querying"
-                    }
-                },
-                "required": ["path"]
-            }
-        },
-        {
-            "name": "find_definition",
-            "description": "Find definitions of a symbol (function, class, struct, type, trait) across the entire indexed codebase with high precision.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "name": {
-                        "type": "string",
-                        "description": "Name of the symbol to find (e.g. 'parse_file' or 'CodeStore::get_call_graph')"
-                    },
-                    "file_path": {
-                        "type": "string",
-                        "description": "Optional file path or filename suffix to disambiguate identical symbol names"
-                    },
-                    "container": {
-                        "type": "string",
-                        "description": "Optional class, struct, or trait name to disambiguate methods"
-                    },
-                    "workspace_path": {
-                        "type": "string",
-                        "description": "Optional workspace root directory to switch to before querying"
-                    }
-                },
-                "required": ["name"]
-            }
-        },
-        {
-            "name": "get_call_graph",
-            "description": "Get bidirectional call graph for a function/method: who calls it (callers with line & signature) and what functions it calls (callees + resolved candidate definitions).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "name": {
-                        "type": "string",
-                        "description": "Name of the function or method to query"
-                    },
-                    "file_path": {
-                        "type": "string",
-                        "description": "Optional file path or filename suffix to disambiguate identical function names"
-                    },
-                    "container": {
-                        "type": "string",
-                        "description": "Optional class or struct name to disambiguate methods"
-                    },
-                    "format": {
-                        "type": "string",
-                        "enum": ["json", "text"],
-                        "description": "Use 'text' for a compact callers/callees listing (far fewer tokens). Default 'json'."
-                    },
-                    "workspace_path": {
-                        "type": "string",
-                        "description": "Optional workspace root directory to switch to before querying"
-                    }
-                },
-                "required": ["name"]
-            }
-        },
-        {
-            "name": "fuzzy_search_symbols",
-            "description": "Fuzzy and substring search for symbols by name across the project, optionally filtered by symbol kind.",
+            "name": "locate_files",
+            "description": "Find the most relevant files and exact StartLine..EndLine slices for a task using BM25 + 1-hop dependency graph expansion. Pass concise English technical keywords.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "Symbol name query to search for"
+                        "description": "Concise technical keywords or identifiers (e.g. 'pagerank repo map budget' or 'auth token refresh')"
                     },
-                    "kind": {
+                    "scope": {
                         "type": "string",
-                        "description": "Optional filter by symbol kind: function, method, struct, class, interface, trait, enum, type_alias",
-                        "enum": ["function", "method", "struct", "class", "interface", "trait", "enum", "type_alias"]
+                        "description": "Optional directory prefix or file extension filter (e.g. 'src' or '.rs')"
                     },
                     "limit": {
                         "type": "integer",
-                        "description": "Maximum number of results to return (default 30)"
+                        "description": "Maximum number of files to return (default: 8, max: 20)"
+                    },
+                    "format": {
+                        "type": "string",
+                        "enum": ["text", "json"],
+                        "description": "Output format (default: 'text')"
                     },
                     "workspace_path": {
                         "type": "string",
@@ -232,11 +139,24 @@ pub fn get_tools_list() -> Value {
             }
         },
         {
-            "name": "get_project_stats",
-            "description": "Get high-level summary statistics of the indexed codebase (active root path, file counts, language breakdown, total symbols, functions, types).",
+            "name": "get_repo_map",
+            "description": "Get a PageRank-ranked repository map, zoom into a directory, or inspect a single file's compact symbol outline and dependencies.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "scope": {
+                        "type": "string",
+                        "description": "Optional directory prefix to expand or single file path to zoom into (e.g. 'src' or 'src/mcp_server.rs')"
+                    },
+                    "budget_tokens": {
+                        "type": "integer",
+                        "description": "Token budget ceiling for the map (default: 1200, range: 200..8000)"
+                    },
+                    "format": {
+                        "type": "string",
+                        "enum": ["text", "json"],
+                        "description": "Output format (default: 'text')"
+                    },
                     "workspace_path": {
                         "type": "string",
                         "description": "Optional workspace root directory to switch to before querying"
@@ -245,32 +165,39 @@ pub fn get_tools_list() -> Value {
             }
         },
         {
-            "name": "get_dependencies",
-            "description": "Get forward and reverse import dependencies for a file, plus circular dependency cycle detection.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "path": {
-                        "type": "string",
-                        "description": "Relative path to the file within the project (e.g. 'src/main.rs')"
-                    },
-                    "workspace_path": {
-                        "type": "string",
-                        "description": "Optional workspace root directory to switch to before querying"
-                    }
-                },
-                "required": ["path"]
-            }
-        },
-        {
-            "name": "get_type_graph",
-            "description": "Get bidirectional type hierarchy for a class/struct/interface/trait: supertypes, subtypes, trait implementations, and associated methods.",
+            "name": "inspect_symbol",
+            "description": "Inspect a symbol in one call: definition location, source code slice, callers/callees graph, and type hierarchy.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "name": {
                         "type": "string",
-                        "description": "Name of the class, struct, trait, or interface to inspect"
+                        "description": "Symbol name (e.g. 'handle_request' or 'CodeStore::get_call_graph')"
+                    },
+                    "file_path": {
+                        "type": "string",
+                        "description": "Optional file path filter to disambiguate identically named symbols"
+                    },
+                    "container": {
+                        "type": "string",
+                        "description": "Optional enclosing class/struct/trait name"
+                    },
+                    "include_code": {
+                        "type": "boolean",
+                        "description": "Include exact source code lines (default: true)"
+                    },
+                    "include_graph": {
+                        "type": "boolean",
+                        "description": "Include callers, callees, and type hierarchy (default: true)"
+                    },
+                    "context_lines": {
+                        "type": "integer",
+                        "description": "Extra context lines around source slice (default: 2)"
+                    },
+                    "format": {
+                        "type": "string",
+                        "enum": ["text", "json"],
+                        "description": "Output format (default: 'text')"
                     },
                     "workspace_path": {
                         "type": "string",
@@ -281,53 +208,23 @@ pub fn get_tools_list() -> Value {
             }
         },
         {
-            "name": "get_entrypoints",
-            "description": "List all detected system entrypoints (application main startup, HTTP API routes, CLI command handlers, background workers, event listeners).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "category": {
-                        "type": "string",
-                        "description": "Optional category filter: startup, http, cli, worker",
-                        "enum": ["startup", "http", "cli", "worker"]
-                    },
-                    "workspace_path": {
-                        "type": "string",
-                        "description": "Optional workspace root directory to switch to before querying"
-                    }
-                }
-            }
-        },
-        {
-            "name": "get_architecture_map",
-            "description": "Get a topographical hierarchical module tree with architectural layer classification (API, service, model, utility) and coupling metrics (Ca, Ce, Instability).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "max_depth": {
-                        "type": "integer",
-                        "description": "Maximum tree depth to explore (default 3)"
-                    },
-                    "workspace_path": {
-                        "type": "string",
-                        "description": "Optional workspace root directory to switch to before querying"
-                    }
-                }
-            }
-        },
-        {
-            "name": "get_impact_analysis",
-            "description": "Compute comprehensive blast-radius impact analysis when modifying a function, type, or file: upstream transitive callers, affected files, reachable entrypoints/APIs, and risk score.",
+            "name": "get_impact",
+            "description": "Compute blast-radius impact analysis before refactoring: direct & transitive callers, file dependencies, circular dependencies, reachable entrypoints, and risk score (0-100).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "target": {
                         "type": "string",
-                        "description": "Name of the function, type, or file path to analyze blast radius for"
+                        "description": "Symbol name, type name, or file path to analyze"
                     },
                     "max_depth": {
                         "type": "integer",
-                        "description": "Maximum traversal depth for upstream call chains (default 3)"
+                        "description": "Maximum transitive caller traversal depth (default: 3, max: 10)"
+                    },
+                    "format": {
+                        "type": "string",
+                        "enum": ["text", "json"],
+                        "description": "Output format (default: 'text')"
                     },
                     "workspace_path": {
                         "type": "string",
@@ -338,115 +235,38 @@ pub fn get_tools_list() -> Value {
             }
         },
         {
-            "name": "read_symbol",
-            "description": "Read exact source code implementation of a symbol (function, method, class, struct) with line numbers and optional surrounding context lines. MUCH cheaper and faster than reading entire files.",
+            "name": "find_usages",
+            "description": "Find whole-word usages of a symbol across indexed source files with [def] tags, or run a raw text/regex search when regex=true.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "name": {
                         "type": "string",
-                        "description": "Name of the symbol to read (e.g. 'new', 'parse_file', or 'CodeStore::root_path')"
+                        "description": "Identifier name (default) or regex/text pattern when regex=true"
                     },
-                    "file_path": {
+                    "scope": {
                         "type": "string",
-                        "description": "Optional file path or filename suffix to disambiguate identical symbol names"
-                    },
-                    "container": {
-                        "type": "string",
-                        "description": "Optional class, struct, or trait name to disambiguate methods"
-                    },
-                    "context_lines": {
-                        "type": "integer",
-                        "description": "Number of context lines to include before and after the symbol body (default 0)"
-                    },
-                    "workspace_path": {
-                        "type": "string",
-                        "description": "Optional workspace root directory to switch to before querying"
-                    }
-                },
-                "required": ["name"]
-            }
-        },
-        {
-            "name": "get_symbol_context",
-            "description": "Get complete 360-degree context for a symbol in ONE tool call: source code slice, incoming callers with call site lines, outgoing callees with signatures, and containing type context.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "name": {
-                        "type": "string",
-                        "description": "Name of the function or method to inspect"
-                    },
-                    "file_path": {
-                        "type": "string",
-                        "description": "Optional file path or filename suffix to disambiguate identical symbol names"
-                    },
-                    "container": {
-                        "type": "string",
-                        "description": "Optional class or struct name to disambiguate methods"
-                    },
-                    "workspace_path": {
-                        "type": "string",
-                        "description": "Optional workspace root directory to switch to before querying"
-                    }
-                },
-                "required": ["name"]
-            }
-        },
-        {
-            "name": "find_references",
-            "description": "Find all code references (calls, type usages, instantiations, field access) across the codebase for a symbol name, ignoring comments and strings.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "name": {
-                        "type": "string",
-                        "description": "Name of the symbol, variable, or type to find usages of"
-                    },
-                    "file_path": {
-                        "type": "string",
-                        "description": "Optional file path or glob pattern to filter results"
-                    },
-                    "limit": {
-                        "type": "integer",
-                        "description": "Maximum number of references to return (default 50)"
-                    },
-                    "workspace_path": {
-                        "type": "string",
-                        "description": "Optional workspace root directory to switch to before querying"
-                    }
-                },
-                "required": ["name"]
-            }
-        },
-        {
-            "name": "search_text",
-            "description": "Ultra-fast text or regex search across the indexed codebase respecting .gitignore. Far more efficient than running broad shell find/grep.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "pattern": {
-                        "type": "string",
-                        "description": "Text substring or regex pattern to search for"
+                        "description": "Optional directory prefix or glob filter (e.g. 'src/' or '*.rs')"
                     },
                     "regex": {
                         "type": "boolean",
-                        "description": "Whether to treat pattern as a regular expression (default false)"
-                    },
-                    "glob": {
-                        "type": "string",
-                        "description": "Optional file extension or path suffix filter (e.g. '.rs' or 'src/')"
+                        "description": "Treat 'name' as a raw regex/text search pattern instead of whole-word symbol references (default: false)"
                     },
                     "limit": {
                         "type": "integer",
-                        "description": "Maximum number of matching lines to return (default 50)"
+                        "description": "Maximum matches to return (default: 50, max: 500)"
+                    },
+                    "format": {
+                        "type": "string",
+                        "enum": ["text", "json"],
+                        "description": "Output format (default: 'text')"
                     },
                     "workspace_path": {
                         "type": "string",
                         "description": "Optional workspace root directory to switch to before querying"
                     }
                 },
-                "required": ["pattern"]
+                "required": ["name"]
             }
         }
     ])
@@ -457,19 +277,12 @@ pub async fn run_stdio_server(
     watcher: Arc<WatcherHandle>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let stdin = tokio::io::stdin();
-    let mut reader = BufReader::new(stdin);
     let mut stdout = tokio::io::stdout();
-    let mut line = String::new();
+    let mut reader = BufReader::new(stdin).lines();
 
-    eprintln!("[MapCode] MCP stdio server ready for requests.");
+    eprintln!("[MapCode] MCP Server ready on stdio (5 slim tools).");
 
-    loop {
-        line.clear();
-        let bytes_read = reader.read_line(&mut line).await?;
-        if bytes_read == 0 {
-            break;
-        }
-
+    while let Some(line) = reader.next_line().await? {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -478,7 +291,7 @@ pub async fn run_stdio_server(
         let req: JsonRpcRequest = match serde_json::from_str(trimmed) {
             Ok(r) => r,
             Err(e) => {
-                eprintln!("[MapCode] Parse error: {}", e);
+                eprintln!("[MapCode] Failed to parse JSON-RPC: {}", e);
                 let err_resp = JsonRpcResponse {
                     jsonrpc: "2.0",
                     id: None,
@@ -521,7 +334,6 @@ async fn handle_request(
     let id = req.id.clone();
     match req.method.as_str() {
         "initialize" => {
-            // Auto-detect workspace from client initialization if provided
             if let Some(ws_path) = extract_workspace_from_init(req.params.as_ref()) {
                 if ws_path.exists() && ws_path.is_dir() {
                     eprintln!(
@@ -541,7 +353,7 @@ async fn handle_request(
                     "name": "mapcode",
                     "version": env!("CARGO_PKG_VERSION")
                 },
-                "instructions": "ALWAYS use MapCode tools before reading files or running broad shell greps:\n- To inspect a function or struct body: use 'read_symbol' (drastically cheaper token cost than reading files).\n- To understand a symbol's full context (code, callers, callees, types): use 'get_symbol_context' in 1 call.\n- To locate symbols or explore outlines: use 'get_file_outline', 'find_definition', 'fuzzy_search_symbols'.\n- Pass format:'text' to get_file_outline / get_call_graph for compact output.\n- For raw text/regex search use 'search_text' (supports glob like '*.rs' or 'src/'); 'find_references' returns whole-word usages in source files with [def] tags.\n- To trace relationships: use 'get_call_graph' (bidirectional), 'find_references', 'get_dependencies'.\n- To assess blast radius before editing code: use 'get_impact_analysis'.\n- Results are guaranteed fresh: MapCode automatically refreshes edited files before returning responses."
+                "instructions": "Use MapCode's 5 compact-text tools to locate files and verify impact in 1 call: locate_files(query) for task routing, get_repo_map(scope?) for architecture/file outline, inspect_symbol(name) for code+callers+types, get_impact(target) before refactoring shared symbols, and find_usages(name) for references/regex search."
             });
             JsonRpcResponse {
                 jsonrpc: "2.0",
@@ -623,9 +435,17 @@ fn arg_usize(args: &Value, keys: &[&str]) -> Option<usize> {
     })
 }
 
+fn arg_bool(args: &Value, key: &str, default: bool) -> bool {
+    args.get(key).and_then(|v| v.as_bool()).unwrap_or(default)
+}
+
 fn require_str<'a>(args: &'a Value, keys: &[&str]) -> Result<&'a str, String> {
     arg_str(args, keys).ok_or_else(|| {
-        format!("Missing required argument '{}' (accepted: {})", keys[0], keys.join(", "))
+        format!(
+            "Missing required argument '{}' (accepted: {})",
+            keys[0],
+            keys.join(", ")
+        )
     })
 }
 
@@ -634,45 +454,60 @@ fn symbol_not_found(store: &CodeStore, name: &str) -> String {
     let bare = name.rsplit([':', '.']).next().unwrap_or(name);
     let cands = store.fuzzy_search_symbols(bare, None, 5);
     if cands.is_empty() {
-        format!("Symbol '{}' not found in indexed codebase. Try 'search_text' for raw text.", name)
+        format!(
+            "Symbol '{}' not found in indexed codebase. Try 'find_usages' with regex=true.",
+            name
+        )
     } else {
         let list: Vec<String> = cands
             .iter()
-            .map(|c| format!("{}{} ({}:{})", c.container_name.as_deref().map(|x| format!("{}::", x)).unwrap_or_default(), c.name, c.file_path, c.line))
+            .map(|c| {
+                format!(
+                    "{}{} ({}:{})",
+                    c.container_name
+                        .as_deref()
+                        .map(|x| format!("{}::", x))
+                        .unwrap_or_default(),
+                    c.name,
+                    c.file_path,
+                    c.line
+                )
+            })
             .collect();
         format!("Symbol '{}' not found. Did you mean: {}", name, list.join(", "))
     }
 }
 
-/// Footer listing other definitions that were not chosen, so ambiguity is never silent.
-fn ambiguity_note(defs: &[crate::store::DefinitionResult]) -> String {
+fn ambiguity_note(defs: &[crate::store::DefinitionResult]) -> Option<String> {
     if defs.len() < 2 {
-        return String::new();
+        return None;
     }
-    let others: Vec<String> = defs
+    let others: Vec<String> = defs[1..]
         .iter()
-        .skip(1)
-        .take(8)
-        .map(|d| format!("{}{} ({}:{})", d.container_name.as_deref().map(|x| format!("{}::", x)).unwrap_or_default(), d.name, d.file_path, d.start_line))
+        .take(5)
+        .map(|d| {
+            format!(
+                "{}{} ({}:{})",
+                d.container_name
+                    .as_deref()
+                    .map(|x| format!("{}::", x))
+                    .unwrap_or_default(),
+                d.name,
+                d.file_path,
+                d.start_line
+            )
+        })
         .collect();
-    format!(
-        "\nNOTE: {} definitions match; showing the first. Others: {}. Pass 'file_path' or 'container' to choose.\n",
-        defs.len(),
+    let more = if defs.len() > 6 {
+        format!(" (+{} more)", defs.len() - 6)
+    } else {
+        String::new()
+    };
+    Some(format!(
+        "Other definitions{}: {} (pass file_path or container to select)",
+        more,
         others.join(", ")
-    )
-}
-
-/// Drops the per-call-site `calls` detail (internal resolver input) from outline JSON.
-fn outline_json(outline: &crate::store::FileOutline) -> Result<String, String> {
-    let mut v = serde_json::to_value(outline).map_err(|e| e.to_string())?;
-    if let Some(syms) = v.get_mut("symbols").and_then(|s| s.as_array_mut()) {
-        for s in syms {
-            if let Some(o) = s.as_object_mut() {
-                o.remove("calls");
-            }
-        }
-    }
-    serde_json::to_string(&v).map_err(|e| e.to_string())
+    ))
 }
 
 async fn handle_tool_call(
@@ -680,336 +515,298 @@ async fn handle_tool_call(
     store: &Arc<CodeStore>,
     watcher: &Arc<WatcherHandle>,
 ) -> Result<String, String> {
-    let params_obj = params.ok_or_else(|| "Missing params for tools/call".to_string())?;
-    let tool_name = params_obj
+    let params = params.ok_or_else(|| "Missing params in tools/call".to_string())?;
+    let name = params
         .get("name")
-        .and_then(|n| n.as_str())
-        .ok_or_else(|| "Missing tool name in tools/call".to_string())?;
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Missing 'name' in tools/call params".to_string())?;
+    let empty_obj = json!({});
+    let args = params.get("arguments").unwrap_or(&empty_obj);
 
-    let arguments = params_obj.get("arguments").cloned().unwrap_or(Value::Null);
-
-    // If workspace_path is passed in arguments and differs from current root, switch on the fly
-    if let Some(ws) = arguments.get("workspace_path").and_then(|p| p.as_str()) {
-        let clean = ws.trim().trim_matches('"').trim_matches('\'');
-        let ws_path = PathBuf::from(clean);
-        if ws_path != store.root_path() && ws_path.exists() && ws_path.is_dir() {
-            let _ = watcher.switch_workspace(ws_path);
+    // Optional per-call workspace auto-switch
+    if let Some(ws_str) = args.get("workspace_path").and_then(|v| v.as_str()) {
+        if !ws_str.is_empty() {
+            let requested_path = match std::fs::canonicalize(ws_str) {
+                Ok(p) => strip_unc_prefix(&p),
+                Err(_) => strip_unc_prefix(&PathBuf::from(ws_str)),
+            };
+            let current_root = strip_unc_prefix(&store.root_path());
+            if requested_path != current_root {
+                eprintln!(
+                    "[MapCode] Auto-switching workspace via workspace_path to: {}",
+                    requested_path.display()
+                );
+                watcher.switch_workspace(requested_path)?;
+            }
         }
     }
 
-    match tool_name {
-        "set_workspace" => {
-            let path = arguments
-                .get("path")
-                .and_then(|p| p.as_str())
-                .ok_or_else(|| "Missing required argument 'path'".to_string())?;
-            let clean_path = path.trim().trim_matches('"').trim_matches('\'');
-            let raw = PathBuf::from(clean_path);
-            let target_dir = match std::fs::canonicalize(&raw) {
-                Ok(p) => strip_unc_prefix(&p),
-                Err(_) => strip_unc_prefix(&raw),
-            };
-            watcher.switch_workspace(target_dir)?;
-            let stats = store.get_project_stats();
-            serde_json::to_string(&stats).map_err(|e| e.to_string())
-        }
-        "get_file_outline" => {
-            let path = arguments
-                .get("path")
-                .and_then(|p| p.as_str())
-                .ok_or_else(|| "Missing required argument 'path'".to_string())?;
-            let clean_path = path.trim().trim_matches('"').trim_matches('\'');
-            let format_mode = arguments.get("format").and_then(|f| f.as_str()).unwrap_or("json");
-            let outline = store.get_file_outline(clean_path)?;
-            if format_mode == "text" {
-                Ok(crate::format::format_outline_concise(&outline))
+    let want_json = args
+        .get("format")
+        .and_then(|v| v.as_str())
+        .map(|f| f.eq_ignore_ascii_case("json"))
+        .unwrap_or(false);
+
+    match name {
+        "locate_files" => {
+            let query = require_str(args, &["query", "q"])?;
+            let scope = arg_str(args, &["scope", "file_filter"]);
+            let limit = arg_usize(args, &["limit"]).unwrap_or(DEFAULT_LOCATE_LIMIT);
+            let res = locate_files(store, query, scope, limit);
+            if want_json {
+                serde_json::to_string_pretty(&res).map_err(|e| e.to_string())
             } else {
-                outline_json(&outline)
+                Ok(crate::format::format_located_files_text(&res))
             }
         }
-        "find_definition" => {
-            let name = arguments
-                .get("name")
-                .and_then(|n| n.as_str())
-                .ok_or_else(|| "Missing required argument 'name'".to_string())?;
-            let file_filter = arguments.get("file_path").and_then(|f| f.as_str());
-            let container_filter = arguments.get("container").and_then(|c| c.as_str());
-            let defs = store.find_definition_advanced(name.trim(), file_filter, container_filter);
-            if defs.is_empty() {
-                return Err(symbol_not_found(store, name));
-            }
-            serde_json::to_string(&defs).map_err(|e| e.to_string())
-        }
-        "get_call_graph" => {
-            let name = arguments
-                .get("name")
-                .and_then(|n| n.as_str())
-                .ok_or_else(|| "Missing required argument 'name'".to_string())?;
-            let file_filter = arguments.get("file_path").and_then(|f| f.as_str());
-            let container_filter = arguments.get("container").and_then(|c| c.as_str());
-            let format_mode = arguments.get("format").and_then(|f| f.as_str()).unwrap_or("json");
-            let cg = store.get_call_graph_advanced(name.trim(), file_filter, container_filter);
-            if format_mode == "text" {
-                Ok(crate::format::format_call_graph_concise(&cg))
+        "get_repo_map" => {
+            let scope = arg_str(args, &["scope", "path"]);
+            let budget = arg_usize(args, &["budget_tokens", "budget"])
+                .unwrap_or(DEFAULT_MAP_BUDGET_TOKENS);
+            let map = build_repo_map(store, scope, budget);
+            if want_json {
+                serde_json::to_string_pretty(&map).map_err(|e| e.to_string())
             } else {
-                serde_json::to_string(&cg).map_err(|e| e.to_string())
+                Ok(format_repo_map_text(&map))
             }
         }
-        "read_symbol" => {
-            let name = arguments
-                .get("name")
-                .and_then(|n| n.as_str())
-                .ok_or_else(|| "Missing required argument 'name'".to_string())?;
-            let file_filter = arguments.get("file_path").and_then(|f| f.as_str());
-            let container_filter = arguments.get("container").and_then(|c| c.as_str());
-            let context_lines = arguments
-                .get("context_lines")
-                .and_then(|l| l.as_u64().or_else(|| l.as_str().and_then(|s| s.parse::<u64>().ok())))
-                .unwrap_or(0) as usize;
+        "inspect_symbol" => {
+            let sym_name = require_str(args, &["name", "symbol_name", "symbol"])?;
+            let file_filter = arg_str(args, &["file_path", "file", "path"]);
+            let container = arg_str(args, &["container", "container_name"]);
+            let include_code = arg_bool(args, "include_code", true);
+            let include_graph = arg_bool(args, "include_graph", true);
+            let context_lines = arg_usize(args, &["context_lines"]).unwrap_or(2);
 
-            let defs = store.find_definition_advanced(name.trim(), file_filter, container_filter);
-            if defs.is_empty() {
-                return Err(symbol_not_found(store, name));
+            if let Some(fp) = file_filter {
+                store.check_and_refresh_file(fp);
             }
-            let def = &defs[0];
-            let slice = store.read_symbol_slice(&def.file_path, def.start_line, def.end_line, context_lines)?;
-            let sym = crate::store::Symbol {
-                name: def.name.clone(),
-                kind: def.kind,
-                file_path: def.file_path.clone(),
-                start_line: def.start_line,
-                end_line: def.end_line,
-                signature: def.signature.clone(),
-                doc: def.doc.clone(),
-                container_name: def.container_name.clone(),
-                callees: def.callees.clone(),
-                calls: Vec::new(),
+
+            let defs = store.find_definition_advanced(sym_name, file_filter, container);
+            let def = match defs.first() {
+                Some(d) => d,
+                None => return Err(symbol_not_found(store, sym_name)),
             };
-            Ok(crate::format::format_symbol_code(&sym, &slice) + &ambiguity_note(&defs))
-        }
-        "get_symbol_context" => {
-            let name = arguments
-                .get("name")
-                .and_then(|n| n.as_str())
-                .ok_or_else(|| "Missing required argument 'name'".to_string())?;
-            let file_filter = arguments.get("file_path").and_then(|f| f.as_str());
-            let container_filter = arguments.get("container").and_then(|c| c.as_str());
 
-            let defs = store.find_definition_advanced(name.trim(), file_filter, container_filter);
-            if defs.is_empty() {
-                return Err(symbol_not_found(store, name));
-            }
-            let def = &defs[0];
-            let slice = store.read_symbol_slice(&def.file_path, def.start_line, def.end_line, 0)?;
-            let cg = store.get_call_graph_advanced(name.trim(), file_filter, container_filter);
-
-            let mut report = format!("=== SYMBOL CONTEXT: {} ===\n", name);
-            let sym = crate::store::Symbol {
-                name: def.name.clone(),
-                kind: def.kind,
-                file_path: def.file_path.clone(),
-                start_line: def.start_line,
-                end_line: def.end_line,
-                signature: def.signature.clone(),
-                doc: def.doc.clone(),
-                container_name: def.container_name.clone(),
-                callees: def.callees.clone(),
-                calls: Vec::new(),
+            let code_slice = if include_code {
+                store
+                    .read_symbol_slice(&def.file_path, def.start_line, def.end_line, context_lines)
+                    .ok()
+            } else {
+                None
             };
-            report.push_str(&crate::format::format_symbol_code(&sym, &slice));
-            report.push('\n');
-            report.push_str(&crate::format::format_call_graph_concise(&cg));
-            report.push_str(&ambiguity_note(&defs));
-            Ok(report)
-        }
-        "find_references" => {
-            let name = require_str(&arguments, &["name", "symbol"])?;
-            let file_filter = arg_str(&arguments, &["file_path", "glob"]);
-            let limit = arg_usize(&arguments, &["limit", "max_results"]).unwrap_or(50);
-            let matches = crate::search::find_references_in_workspace(store, name.trim(), file_filter, limit)?;
-            Ok(crate::format::format_matches(&matches, limit, "references"))
-        }
-        "search_text" => {
-            let pattern = require_str(&arguments, &["pattern", "query"])?;
-            let is_regex = arguments.get("regex").and_then(|r| r.as_bool()).unwrap_or(false);
-            let glob_filter = arg_str(&arguments, &["glob", "file_pattern", "file_path"]);
-            let limit = arg_usize(&arguments, &["limit", "max_results"]).unwrap_or(50);
-            let matches = crate::search::search_text_in_workspace(store, pattern.trim(), is_regex, glob_filter, limit)?;
-            Ok(crate::format::format_matches(&matches, limit, "matches"))
-        }
-        "fuzzy_search_symbols" => {
-            let query = arguments
-                .get("query")
-                .and_then(|q| q.as_str())
-                .ok_or_else(|| "Missing required argument 'query'".to_string())?;
-            let kind = arguments.get("kind").and_then(|k| k.as_str());
-            let limit = arguments
-                .get("limit")
-                .and_then(|l| l.as_u64().or_else(|| l.as_str().and_then(|s| s.parse::<u64>().ok())))
-                .map(|l| l as usize)
-                .unwrap_or(30);
-            let matches = store.fuzzy_search_symbols(query.trim(), kind, limit);
-            serde_json::to_string(&matches).map_err(|e| e.to_string())
-        }
-        "get_project_stats" => {
-            let stats = store.get_project_stats();
-            serde_json::to_string(&stats).map_err(|e| e.to_string())
-        }
-        "get_dependencies" => {
-            let path = arguments
-                .get("path")
-                .and_then(|p| p.as_str())
-                .ok_or_else(|| "Missing required argument 'path'".to_string())?;
-            let report = get_file_dependencies(store, path.trim());
-            serde_json::to_string(&report).map_err(|e| e.to_string())
-        }
-        "get_type_graph" => {
-            let name = arguments
-                .get("name")
-                .and_then(|n| n.as_str())
-                .ok_or_else(|| "Missing required argument 'name'".to_string())?;
-            match get_type_hierarchy(store, name.trim()) {
-                Some(report) => serde_json::to_string(&report).map_err(|e| e.to_string()),
-                None => Err(format!("Type '{}' not found in indexed codebase.", name)),
+
+            let cg = if include_graph {
+                Some(store.get_call_graph_advanced(
+                    &def.name,
+                    Some(&def.file_path),
+                    def.container_name.as_deref(),
+                ))
+            } else {
+                None
+            };
+
+            let tg = if include_graph {
+                get_type_hierarchy(store, &def.name)
+            } else {
+                None
+            };
+
+            let note = ambiguity_note(&defs);
+
+            if want_json {
+                let payload = json!({
+                    "definition": def,
+                    "ambiguity_note": note,
+                    "source_code": code_slice,
+                    "call_graph": cg,
+                    "type_hierarchy": tg,
+                });
+                serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())
+            } else {
+                Ok(crate::format::format_inspect_symbol_text(
+                    def,
+                    note.as_deref(),
+                    code_slice.as_deref(),
+                    cg.as_ref(),
+                    tg.as_ref(),
+                ))
             }
         }
-        "get_entrypoints" => {
-            let category = arguments.get("category").and_then(|c| c.as_str());
-            let entrypoints = get_categorized_entrypoints(store, category);
-            serde_json::to_string(&entrypoints).map_err(|e| e.to_string())
+        "get_impact" => {
+            let target = require_str(args, &["target", "name", "path"])?;
+            let max_depth = arg_usize(args, &["max_depth"]).unwrap_or(3);
+            let report = compute_impact(store, target, max_depth);
+
+            // Also include file-level dependencies when target looks like a file path or exists in store
+            let file_deps = if target.contains('/')
+                || target.contains('\\')
+                || target.contains('.')
+                || store.get_file_info(target).is_some()
+            {
+                Some(get_file_dependencies(store, target))
+            } else {
+                None
+            };
+
+            if want_json {
+                let payload = json!({
+                    "impact": report,
+                    "dependencies": file_deps,
+                });
+                serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())
+            } else {
+                Ok(crate::format::format_impact_concise(
+                    &report,
+                    file_deps.as_ref(),
+                ))
+            }
         }
-        "get_architecture_map" => {
-            let max_depth = arguments
-                .get("max_depth")
-                .and_then(|d| d.as_u64().or_else(|| d.as_str().and_then(|s| s.parse::<u64>().ok())))
-                .map(|d| d as usize)
-                .unwrap_or(3);
-            let tree = get_architecture_tree(store, max_depth);
-            serde_json::to_string(&tree).map_err(|e| e.to_string())
+        "find_usages" => {
+            let pattern = require_str(args, &["name", "query", "pattern"])?;
+            let scope = arg_str(args, &["scope", "file_filter"]);
+            let use_regex = arg_bool(args, "regex", false);
+            let limit = arg_usize(args, &["limit"]).unwrap_or(50);
+
+            if use_regex {
+                let matches = crate::search::search_text(store, pattern, true, false, scope, limit)?;
+                if want_json {
+                    serde_json::to_string_pretty(&matches).map_err(|e| e.to_string())
+                } else {
+                    Ok(crate::format::format_matches(&matches, limit, "matches"))
+                }
+            } else {
+                let matches = crate::search::find_references(store, pattern, scope, limit)?;
+                if want_json {
+                    serde_json::to_string_pretty(&matches).map_err(|e| e.to_string())
+                } else {
+                    Ok(crate::format::format_matches(&matches, limit, "usages"))
+                }
+            }
         }
-        "get_impact_analysis" => {
-            let target = arguments
-                .get("target")
-                .and_then(|t| t.as_str())
-                .ok_or_else(|| "Missing required argument 'target'".to_string())?;
-            let max_depth = arguments
-                .get("max_depth")
-                .and_then(|d| d.as_u64().or_else(|| d.as_str().and_then(|s| s.parse::<u64>().ok())))
-                .map(|d| d as usize)
-                .unwrap_or(3);
-            let impact = compute_impact(store, target.trim(), max_depth);
-            serde_json::to_string(&impact).map_err(|e| e.to_string())
-        }
-        _ => Err(format!("Unknown tool: '{}'", tool_name)),
+        _ => Err(format!("Unknown tool: {}", name)),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use crate::parser::{ParsedFileResult, Symbol, SymbolKind};
 
-    #[tokio::test]
-    async fn test_mcp_initialize() {
+    fn setup_test_store() -> (Arc<CodeStore>, Arc<WatcherHandle>) {
         let store = Arc::new(CodeStore::new(PathBuf::from(".")));
+        store.update_file_result(
+            "src/auth.rs",
+            ParsedFileResult {
+                symbols: vec![Symbol {
+                    name: "verify_token".to_string(),
+                    kind: SymbolKind::Function,
+                    file_path: "src/auth.rs".to_string(),
+                    start_line: 1,
+                    end_line: 10,
+                    signature: "pub fn verify_token(tok: &str) -> bool".to_string(),
+                    doc: Some("Validates JWT auth token".to_string()),
+                    container_name: None,
+                    callees: Vec::new(),
+                    calls: Vec::new(),
+                }],
+                line_count: 12,
+                module_doc: Some("Authentication helpers".to_string()),
+                ..Default::default()
+            },
+        );
         let watcher = Arc::new(WatcherHandle::new(store.clone(), None));
-        let req = JsonRpcRequest {
-            jsonrpc: "2.0".to_string(),
-            id: Some(json!(1)),
-            method: "initialize".to_string(),
-            params: Some(json!({})),
-        };
-
-        let resp = handle_request(&req, &store, &watcher).await;
-        assert_eq!(resp.id, Some(json!(1)));
-        assert!(resp.error.is_none());
-        let result = resp.result.unwrap();
-        assert_eq!(result["serverInfo"]["name"], "mapcode");
-        assert!(result["instructions"].is_string());
-    }
-
-    #[tokio::test]
-    async fn test_mcp_tools_list() {
-        let store = Arc::new(CodeStore::new(PathBuf::from(".")));
-        let watcher = Arc::new(WatcherHandle::new(store.clone(), None));
-        let req = JsonRpcRequest {
-            jsonrpc: "2.0".to_string(),
-            id: Some(json!(2)),
-            method: "tools/list".to_string(),
-            params: None,
-        };
-
-        let resp = handle_request(&req, &store, &watcher).await;
-        let result = resp.result.unwrap();
-        let tools = result["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 15);
-        assert!(tools.iter().any(|t| t["name"] == "set_workspace"));
-        assert!(tools.iter().any(|t| t["name"] == "get_file_outline"));
-        assert!(tools.iter().any(|t| t["name"] == "find_definition"));
-        assert!(tools.iter().any(|t| t["name"] == "get_call_graph"));
-        assert!(tools.iter().any(|t| t["name"] == "fuzzy_search_symbols"));
-        assert!(tools.iter().any(|t| t["name"] == "get_project_stats"));
-        assert!(tools.iter().any(|t| t["name"] == "get_dependencies"));
-        assert!(tools.iter().any(|t| t["name"] == "get_type_graph"));
-        assert!(tools.iter().any(|t| t["name"] == "get_entrypoints"));
-        assert!(tools.iter().any(|t| t["name"] == "get_architecture_map"));
-        assert!(tools.iter().any(|t| t["name"] == "get_impact_analysis"));
-        assert!(tools.iter().any(|t| t["name"] == "read_symbol"));
-        assert!(tools.iter().any(|t| t["name"] == "get_symbol_context"));
-        assert!(tools.iter().any(|t| t["name"] == "find_references"));
-        assert!(tools.iter().any(|t| t["name"] == "search_text"));
-    }
-
-    #[tokio::test]
-    async fn test_mcp_tool_call_stats_and_fuzzy() {
-        let store = Arc::new(CodeStore::new(PathBuf::from(".")));
-        let watcher = Arc::new(WatcherHandle::new(store.clone(), None));
-        let req_stats = JsonRpcRequest {
-            jsonrpc: "2.0".to_string(),
-            id: Some(json!(3)),
-            method: "tools/call".to_string(),
-            params: Some(json!({
-                "name": "get_project_stats",
-                "arguments": {}
-            })),
-        };
-
-        let resp_stats = handle_request(&req_stats, &store, &watcher).await;
-        assert!(resp_stats.error.is_none());
-        let content = resp_stats.result.unwrap()["content"][0]["text"].as_str().unwrap().to_string();
-        assert!(content.contains("total_files_indexed"));
-
-        // Fuzzy search tool call with string limit
-        let req_fuzzy = JsonRpcRequest {
-            jsonrpc: "2.0".to_string(),
-            id: Some(json!(4)),
-            method: "tools/call".to_string(),
-            params: Some(json!({
-                "name": "fuzzy_search_symbols",
-                "arguments": {
-                    "query": "nonexistent",
-                    "limit": "5"
-                }
-            })),
-        };
-
-        let resp_fuzzy = handle_request(&req_fuzzy, &store, &watcher).await;
-        assert!(resp_fuzzy.error.is_none());
-        let fuzzy_content = resp_fuzzy.result.unwrap()["content"][0]["text"].as_str().unwrap().to_string();
-        assert_eq!(fuzzy_content.trim(), "[]");
+        (store, watcher)
     }
 
     #[test]
-    fn test_uri_to_path_conversion() {
-        #[cfg(windows)]
-        {
-            let path = uri_to_path("file:///D:/projects/my%20app").unwrap();
-            assert!(path.to_string_lossy().contains("my app"));
-        }
-        #[cfg(not(windows))]
-        {
-            let path = uri_to_path("file:///home/user/my%20app").unwrap();
-            assert_eq!(path.to_string_lossy(), "/home/user/my app");
-        }
+    fn test_tools_list_has_exact_5_slim_tools() {
+        let tools = get_tools_list();
+        let arr = tools.as_array().expect("tools should be an array");
+        assert_eq!(arr.len(), 5);
+        let names: Vec<&str> = arr
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "locate_files",
+                "get_repo_map",
+                "inspect_symbol",
+                "get_impact",
+                "find_usages"
+            ]
+        );
+    }
+
+    #[test]
+    fn test_uri_to_path_decoding() {
+        let p = uri_to_path("file:///tmp/my%20project/app").unwrap();
+        assert!(p.to_string_lossy().contains("my project"));
+    }
+
+    #[tokio::test]
+    async fn test_slim_tools_default_text_and_json_mode() {
+        let (store, watcher) = setup_test_store();
+
+        // 1. locate_files (default text)
+        let loc_out = handle_tool_call(
+            Some(&json!({ "name": "locate_files", "arguments": { "query": "verify_token auth" } })),
+            &store,
+            &watcher,
+        )
+        .await
+        .unwrap();
+        assert!(loc_out.contains("src/auth.rs"));
+
+        // 2. get_repo_map (default text + file zoom)
+        let map_out = handle_tool_call(
+            Some(&json!({ "name": "get_repo_map", "arguments": {} })),
+            &store,
+            &watcher,
+        )
+        .await
+        .unwrap();
+        assert!(map_out.contains("src/auth.rs"));
+
+        let zoom_out = handle_tool_call(
+            Some(&json!({ "name": "get_repo_map", "arguments": { "scope": "auth.rs" } })),
+            &store,
+            &watcher,
+        )
+        .await
+        .unwrap();
+        assert!(zoom_out.contains("verify_token"));
+
+        // 3. inspect_symbol (missing symbol returns fuzzy suggestion)
+        let miss = handle_tool_call(
+            Some(&json!({ "name": "inspect_symbol", "arguments": { "name": "verify_tok" } })),
+            &store,
+            &watcher,
+        )
+        .await
+        .unwrap_err();
+        assert!(miss.contains("Did you mean"));
+
+        // 4. get_impact (default text + json option)
+        let imp_text = handle_tool_call(
+            Some(&json!({ "name": "get_impact", "arguments": { "target": "verify_token" } })),
+            &store,
+            &watcher,
+        )
+        .await
+        .unwrap();
+        assert!(imp_text.contains("Impact Analysis: verify_token"));
+
+        let imp_json = handle_tool_call(
+            Some(&json!({ "name": "get_impact", "arguments": { "target": "verify_token", "format": "json" } })),
+            &store,
+            &watcher,
+        )
+        .await
+        .unwrap();
+        let parsed: Value = serde_json::from_str(&imp_json).unwrap();
+        assert_eq!(parsed["impact"]["target"], "verify_token");
     }
 }

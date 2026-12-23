@@ -18,7 +18,7 @@ pub const SMALL_REPO_FILE_THRESHOLD: usize = 40;
 
 /// Deterministic token estimator (~4 bytes per token).
 pub fn estimate_tokens(text: &str) -> usize {
-    (text.len() + 3) / 4
+    text.len().div_ceil(4)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -304,6 +304,7 @@ fn symbol_priority(sym: &Symbol) -> u8 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn summarize_file(
     path: &str,
     info: Option<&FileInfo>,

@@ -20,12 +20,12 @@ pub fn is_supported_non_code(path: &Path) -> Option<FileKind> {
     {
         return Some(FileKind::Ci);
     }
-    if (lower_name == "docker-compose.yml"
+    if lower_name == "docker-compose.yml"
         || lower_name == "docker-compose.yaml"
         || lower_name == "compose.yml"
         || lower_name == "compose.yaml"
         || (lower_name.starts_with("docker-compose.")
-            && (lower_name.ends_with(".yml") || lower_name.ends_with(".yaml"))))
+            && (lower_name.ends_with(".yml") || lower_name.ends_with(".yaml")))
     {
         return Some(FileKind::Ci);
     }

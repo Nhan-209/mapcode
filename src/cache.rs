@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::config_parser::{is_supported_non_code, parse_non_code_file, MAX_NON_CODE_BYTES};
-use crate::parser::{parse_file_result, FileInfo, FileKind, ParsedFileResult, SupportedLanguage, Symbol};
+use crate::parser::{parse_file_result, FileInfo, FileKind, SupportedLanguage, Symbol};
 use crate::store::{CodeStore, Entrypoint, ImportItem, TypeRelation};
 use crate::watcher::{relative_to_root, should_ignore, strip_unc_prefix};
 

@@ -199,10 +199,7 @@ fn path_suffix_matches(full_key: &str, query: &str) -> bool {
     }
     let stem = query.split('.').next().unwrap_or(query);
     let stem_suffix = format!("/{}", stem.trim_start_matches('/'));
-    if full_key.ends_with(&stem_suffix) {
-        return true;
-    }
-    false
+    full_key.ends_with(&stem_suffix)
 }
 
 /// 3-color DFS to detect all cycles traversing the starting node.
