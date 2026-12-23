@@ -187,7 +187,7 @@ fn build_module_tree(
     }
 }
 
-fn infer_architectural_layer(path: &str) -> String {
+pub(crate) fn infer_architectural_layer(path: &str) -> String {
     let lower = path.to_lowercase();
     if lower.contains("route") || lower.contains("controller") || lower.contains("api") || lower.contains("endpoint") {
         "api".to_string()
