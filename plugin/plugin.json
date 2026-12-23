@@ -1,8 +1,8 @@
 {
   "name": "mapcode",
   "displayName": "MapCode",
-  "description": "Antigravity-native code intelligence plugin with PageRank 2-tier repo mapping, BM25 + 1-hop file routing, and 5 compact-text MCP tools.",
-  "version": "1.0.0",
+  "description": "Antigravity-native code intelligence plugin with PageRank 2-tier repo mapping, BM25 + 1-hop file routing, 5 compact-text MCP tools, and an interactive Code Map side pane.",
+  "version": "1.1.0",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Show me the architecture and core hub files of this repository",

@@ -31,6 +31,8 @@ def run_cmd(args, stdin_text=None, cwd=None):
         args,
         input=stdin_text,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         capture_output=True,
         cwd=cwd,
         timeout=60,
@@ -295,8 +297,12 @@ def main():
     parser.add_argument("--binary", required=True, help="Path to mapcode executable")
     parser.add_argument("--repo", default=".", help="Path to mapcode repo root")
     parser.add_argument("--budget", type=int, default=1200, help="SessionStart map token budget")
+    parser.add_argument("--work-dir", default=None, help="Parent directory for synthetic benchmark repos")
     parser.add_argument("--output-json", help="Optional path to save raw JSON results")
     args = parser.parse_args()
+
+    if args.work_dir:
+        os.makedirs(args.work_dir, exist_ok=True)
 
     binary = os.path.abspath(args.binary)
     repo_root = Path(args.repo).resolve()
@@ -319,12 +325,12 @@ def main():
     results = []
     results.append(eval_suite(binary, repo_root, "Small (mapcode repo)", small_tasks, rules_tokens, schema_tokens, args.budget))
 
-    with tempfile.TemporaryDirectory(prefix="mapcode_bench_med_") as med_tmp:
+    with tempfile.TemporaryDirectory(prefix="mapcode_bench_med_", dir=args.work_dir) as med_tmp:
         med_path = Path(med_tmp)
         med_tasks = build_synthetic_repo(med_path, num_modules=15, files_per_mod=10)
         results.append(eval_suite(binary, med_path, "Medium (~160 files)", med_tasks, rules_tokens, schema_tokens, args.budget))
 
-    with tempfile.TemporaryDirectory(prefix="mapcode_bench_large_") as lg_tmp:
+    with tempfile.TemporaryDirectory(prefix="mapcode_bench_large_", dir=args.work_dir) as lg_tmp:
         lg_path = Path(lg_tmp)
         lg_tasks = build_synthetic_repo(lg_path, num_modules=30, files_per_mod=18)
         results.append(eval_suite(binary, lg_path, "Large (~550 files)", lg_tasks, rules_tokens, schema_tokens, args.budget))

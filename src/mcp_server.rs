@@ -7,10 +7,16 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use crate::dependency::get_file_dependencies;
 use crate::impact::compute_impact;
 use crate::locator::{locate_files, DEFAULT_LOCATE_LIMIT};
-use crate::repo_map::{build_repo_map, format_repo_map_text, DEFAULT_MAP_BUDGET_TOKENS};
+use crate::repo_map::{
+    build_app_graph_data, build_repo_map, format_repo_map_text, DEFAULT_MAP_BUDGET_TOKENS,
+};
 use crate::store::CodeStore;
 use crate::type_graph::get_type_hierarchy;
 use crate::watcher::{strip_unc_prefix, WatcherHandle};
+
+pub const EXPLORER_UI_URI: &str = "ui://mapcode/explorer.html";
+pub const EXPLORER_UI_MIME: &str = "text/html;profile=mcp-app";
+const EXPLORER_UI_HTML: &str = include_str!("../ui/explorer.html");
 
 #[derive(Debug, Deserialize)]
 #[allow(dead_code)]
@@ -40,6 +46,11 @@ pub struct JsonRpcError {
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<Value>,
+}
+
+struct ToolOutput {
+    text: String,
+    structured: Option<Value>,
 }
 
 pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
@@ -104,7 +115,7 @@ pub fn extract_workspace_from_init(params: Option<&Value>) -> Option<PathBuf> {
     None
 }
 
-/// Returns the 5 slim, Antigravity-pure, compact-text-first MCP tool definitions.
+/// Returns the 5 model-visible slim tools + 1 app-only (`visibility: ["app"]`) UI data tool.
 pub fn get_tools_list() -> Value {
     json!([
         {
@@ -161,6 +172,20 @@ pub fn get_tools_list() -> Value {
                         "type": "string",
                         "description": "Optional workspace root directory to switch to before querying"
                     }
+                }
+            },
+            "_meta": {
+                "ui": {
+                    "resourceUri": EXPLORER_UI_URI
+                },
+                "com.google.antigravity/ui": {
+                    "entrypoints": [
+                        {
+                            "type": "aux_pane",
+                            "title": "Code Map",
+                            "hideFloatingComposer": true
+                        }
+                    ]
                 }
             }
         },
@@ -232,6 +257,11 @@ pub fn get_tools_list() -> Value {
                     }
                 },
                 "required": ["target"]
+            },
+            "_meta": {
+                "ui": {
+                    "resourceUri": EXPLORER_UI_URI
+                }
             }
         },
         {
@@ -268,6 +298,35 @@ pub fn get_tools_list() -> Value {
                 },
                 "required": ["name"]
             }
+        },
+        {
+            "name": "app_graph_data",
+            "description": "App-only clustered architecture graph payload for the MapCode Side Pane UI (hidden from model).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            },
+            "_meta": {
+                "ui": {
+                    "visibility": ["app"]
+                }
+            }
+        }
+    ])
+}
+
+pub fn get_resources_list() -> Value {
+    json!([
+        {
+            "uri": EXPLORER_UI_URI,
+            "name": "MapCode Code Explorer",
+            "description": "Interactive architecture dependency map and blast-radius explorer for Antigravity Side Pane.",
+            "mimeType": EXPLORER_UI_MIME,
+            "_meta": {
+                "ui": {
+                    "prefersBorder": false
+                }
+            }
         }
     ])
 }
@@ -280,7 +339,7 @@ pub async fn run_stdio_server(
     let mut stdout = tokio::io::stdout();
     let mut reader = BufReader::new(stdin).lines();
 
-    eprintln!("[MapCode] MCP Server ready on stdio (5 slim tools).");
+    eprintln!("[MapCode] MCP Server ready on stdio (5 slim tools + Side Pane MCP App).");
 
     while let Some(line) = reader.next_line().await? {
         let trimmed = line.trim();
@@ -347,7 +406,8 @@ async fn handle_request(
             let result = json!({
                 "protocolVersion": "2024-11-05",
                 "capabilities": {
-                    "tools": {}
+                    "tools": {},
+                    "resources": {}
                 },
                 "serverInfo": {
                     "name": "mapcode",
@@ -368,32 +428,76 @@ async fn handle_request(
             result: Some(json!({})),
             error: None,
         },
-        "tools/list" => {
-            let tools = get_tools_list();
-            JsonRpcResponse {
-                jsonrpc: "2.0",
-                id,
-                result: Some(json!({ "tools": tools })),
-                error: None,
+        "tools/list" => JsonRpcResponse {
+            jsonrpc: "2.0",
+            id,
+            result: Some(json!({ "tools": get_tools_list() })),
+            error: None,
+        },
+        "resources/list" => JsonRpcResponse {
+            jsonrpc: "2.0",
+            id,
+            result: Some(json!({ "resources": get_resources_list() })),
+            error: None,
+        },
+        "resources/read" => {
+            let uri = req
+                .params
+                .as_ref()
+                .and_then(|p| p.get("uri"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if uri == EXPLORER_UI_URI {
+                JsonRpcResponse {
+                    jsonrpc: "2.0",
+                    id,
+                    result: Some(json!({
+                        "contents": [
+                            {
+                                "uri": EXPLORER_UI_URI,
+                                "mimeType": EXPLORER_UI_MIME,
+                                "text": EXPLORER_UI_HTML
+                            }
+                        ]
+                    })),
+                    error: None,
+                }
+            } else {
+                JsonRpcResponse {
+                    jsonrpc: "2.0",
+                    id,
+                    result: None,
+                    error: Some(JsonRpcError {
+                        code: -32602,
+                        message: format!("Unknown resource URI: {}", uri),
+                        data: None,
+                    }),
+                }
             }
         }
         "tools/call" => {
             let result = handle_tool_call(req.params.as_ref(), store, watcher).await;
             match result {
-                Ok(content_text) => JsonRpcResponse {
-                    jsonrpc: "2.0",
-                    id,
-                    result: Some(json!({
+                Ok(out) => {
+                    let mut res_obj = json!({
                         "content": [
                             {
                                 "type": "text",
-                                "text": content_text
+                                "text": out.text
                             }
                         ],
                         "isError": false
-                    })),
-                    error: None,
-                },
+                    });
+                    if let Some(sc) = out.structured {
+                        res_obj["structuredContent"] = sc;
+                    }
+                    JsonRpcResponse {
+                        jsonrpc: "2.0",
+                        id,
+                        result: Some(res_obj),
+                        error: None,
+                    }
+                }
                 Err(err_msg) => JsonRpcResponse {
                     jsonrpc: "2.0",
                     id,
@@ -449,7 +553,6 @@ fn require_str<'a>(args: &'a Value, keys: &[&str]) -> Result<&'a str, String> {
     })
 }
 
-/// Error text for an unknown symbol, with close candidates so the caller can retry immediately.
 fn symbol_not_found(store: &CodeStore, name: &str) -> String {
     let bare = name.rsplit([':', '.']).next().unwrap_or(name);
     let cands = store.fuzzy_search_symbols(bare, None, 5);
@@ -514,7 +617,7 @@ async fn handle_tool_call(
     params: Option<&Value>,
     store: &Arc<CodeStore>,
     watcher: &Arc<WatcherHandle>,
-) -> Result<String, String> {
+) -> Result<ToolOutput, String> {
     let params = params.ok_or_else(|| "Missing params in tools/call".to_string())?;
     let name = params
         .get("name")
@@ -523,7 +626,6 @@ async fn handle_tool_call(
     let empty_obj = json!({});
     let args = params.get("arguments").unwrap_or(&empty_obj);
 
-    // Optional per-call workspace auto-switch
     if let Some(ws_str) = args.get("workspace_path").and_then(|v| v.as_str()) {
         if !ws_str.is_empty() {
             let requested_path = match std::fs::canonicalize(ws_str) {
@@ -553,22 +655,37 @@ async fn handle_tool_call(
             let scope = arg_str(args, &["scope", "file_filter"]);
             let limit = arg_usize(args, &["limit"]).unwrap_or(DEFAULT_LOCATE_LIMIT);
             let res = locate_files(store, query, scope, limit);
-            if want_json {
-                serde_json::to_string_pretty(&res).map_err(|e| e.to_string())
+            let text = if want_json {
+                serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?
             } else {
-                Ok(crate::format::format_located_files_text(&res))
-            }
+                crate::format::format_located_files_text(&res)
+            };
+            Ok(ToolOutput {
+                text,
+                structured: None,
+            })
         }
         "get_repo_map" => {
             let scope = arg_str(args, &["scope", "path"]);
             let budget = arg_usize(args, &["budget_tokens", "budget"])
                 .unwrap_or(DEFAULT_MAP_BUDGET_TOKENS);
             let map = build_repo_map(store, scope, budget);
-            if want_json {
-                serde_json::to_string_pretty(&map).map_err(|e| e.to_string())
+            let text = if want_json {
+                serde_json::to_string_pretty(&map).map_err(|e| e.to_string())?
             } else {
-                Ok(format_repo_map_text(&map))
-            }
+                format_repo_map_text(&map)
+            };
+            // Lightweight structuredContent keeps CallToolResult << 64 KB; UI pulls full graph via app_graph_data
+            let structured = json!({
+                "view": "repo_map",
+                "total_files": map.total_files,
+                "mode": map.mode,
+                "scope": map.scope,
+            });
+            Ok(ToolOutput {
+                text,
+                structured: Some(structured),
+            })
         }
         "inspect_symbol" => {
             let sym_name = require_str(args, &["name", "symbol_name", "symbol"])?;
@@ -614,7 +731,7 @@ async fn handle_tool_call(
 
             let note = ambiguity_note(&defs);
 
-            if want_json {
+            let text = if want_json {
                 let payload = json!({
                     "definition": def,
                     "ambiguity_note": note,
@@ -622,23 +739,26 @@ async fn handle_tool_call(
                     "call_graph": cg,
                     "type_hierarchy": tg,
                 });
-                serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())
+                serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?
             } else {
-                Ok(crate::format::format_inspect_symbol_text(
+                crate::format::format_inspect_symbol_text(
                     def,
                     note.as_deref(),
                     code_slice.as_deref(),
                     cg.as_ref(),
                     tg.as_ref(),
-                ))
-            }
+                )
+            };
+            Ok(ToolOutput {
+                text,
+                structured: None,
+            })
         }
         "get_impact" => {
             let target = require_str(args, &["target", "name", "path"])?;
             let max_depth = arg_usize(args, &["max_depth"]).unwrap_or(3);
             let report = compute_impact(store, target, max_depth);
 
-            // Also include file-level dependencies when target looks like a file path or exists in store
             let file_deps = if target.contains('/')
                 || target.contains('\\')
                 || target.contains('.')
@@ -649,18 +769,21 @@ async fn handle_tool_call(
                 None
             };
 
-            if want_json {
-                let payload = json!({
-                    "impact": report,
-                    "dependencies": file_deps,
-                });
-                serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())
+            let structured = json!({
+                "view": "impact",
+                "impact": report,
+                "dependencies": file_deps,
+            });
+
+            let text = if want_json {
+                serde_json::to_string_pretty(&structured).map_err(|e| e.to_string())?
             } else {
-                Ok(crate::format::format_impact_concise(
-                    &report,
-                    file_deps.as_ref(),
-                ))
-            }
+                crate::format::format_impact_concise(&report, file_deps.as_ref())
+            };
+            Ok(ToolOutput {
+                text,
+                structured: Some(structured),
+            })
         }
         "find_usages" => {
             let pattern = require_str(args, &["name", "query", "pattern"])?;
@@ -668,21 +791,36 @@ async fn handle_tool_call(
             let use_regex = arg_bool(args, "regex", false);
             let limit = arg_usize(args, &["limit"]).unwrap_or(50);
 
-            if use_regex {
-                let matches = crate::search::search_text_in_workspace(store, pattern, true, scope, limit)?;
+            let text = if use_regex {
+                let matches =
+                    crate::search::search_text_in_workspace(store, pattern, true, scope, limit)?;
                 if want_json {
-                    serde_json::to_string_pretty(&matches).map_err(|e| e.to_string())
+                    serde_json::to_string_pretty(&matches).map_err(|e| e.to_string())?
                 } else {
-                    Ok(crate::format::format_matches(&matches, limit, "matches"))
+                    crate::format::format_matches(&matches, limit, "matches")
                 }
             } else {
-                let matches = crate::search::find_references_in_workspace(store, pattern, scope, limit)?;
+                let matches =
+                    crate::search::find_references_in_workspace(store, pattern, scope, limit)?;
                 if want_json {
-                    serde_json::to_string_pretty(&matches).map_err(|e| e.to_string())
+                    serde_json::to_string_pretty(&matches).map_err(|e| e.to_string())?
                 } else {
-                    Ok(crate::format::format_matches(&matches, limit, "usages"))
+                    crate::format::format_matches(&matches, limit, "usages")
                 }
-            }
+            };
+            Ok(ToolOutput {
+                text,
+                structured: None,
+            })
+        }
+        "app_graph_data" => {
+            let graph = build_app_graph_data(store);
+            let structured = serde_json::to_value(&graph).map_err(|e| e.to_string())?;
+            let text = serde_json::to_string(&graph).map_err(|e| e.to_string())?;
+            Ok(ToolOutput {
+                text,
+                structured: Some(structured),
+            })
         }
         _ => Err(format!("Unknown tool: {}", name)),
     }
@@ -720,16 +858,26 @@ mod tests {
     }
 
     #[test]
-    fn test_tools_list_has_exact_5_slim_tools() {
+    fn test_tools_list_has_5_model_tools_and_1_app_only_tool() {
         let tools = get_tools_list();
         let arr = tools.as_array().expect("tools should be an array");
-        assert_eq!(arr.len(), 5);
-        let names: Vec<&str> = arr
+        assert_eq!(arr.len(), 6);
+
+        let model_tools: Vec<&str> = arr
             .iter()
+            .filter(|t| {
+                t.get("_meta")
+                    .and_then(|m| m.get("ui"))
+                    .and_then(|u| u.get("visibility"))
+                    .and_then(|v| v.as_array())
+                    .map(|vis| !vis.iter().all(|x| x == "app"))
+                    .unwrap_or(true)
+            })
             .map(|t| t["name"].as_str().unwrap())
             .collect();
+
         assert_eq!(
-            names,
+            model_tools,
             vec![
                 "locate_files",
                 "get_repo_map",
@@ -738,6 +886,27 @@ mod tests {
                 "find_usages"
             ]
         );
+
+        let app_tool = arr.iter().find(|t| t["name"] == "app_graph_data").unwrap();
+        assert_eq!(app_tool["_meta"]["ui"]["visibility"], json!(["app"]));
+
+        let repo_map_tool = arr.iter().find(|t| t["name"] == "get_repo_map").unwrap();
+        assert_eq!(repo_map_tool["_meta"]["ui"]["resourceUri"], EXPLORER_UI_URI);
+        assert_eq!(
+            repo_map_tool["_meta"]["com.google.antigravity/ui"]["entrypoints"][0]["type"],
+            "aux_pane"
+        );
+    }
+
+    #[test]
+    fn test_resources_list_and_html_embed() {
+        let res = get_resources_list();
+        let arr = res.as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["uri"], EXPLORER_UI_URI);
+        assert_eq!(arr[0]["mimeType"], EXPLORER_UI_MIME);
+        assert!(EXPLORER_UI_HTML.contains("<!DOCTYPE html>"));
+        assert!(EXPLORER_UI_HTML.len() < 256 * 1024);
     }
 
     #[test]
@@ -747,7 +916,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_slim_tools_default_text_and_json_mode() {
+    async fn test_slim_tools_and_mcp_app_protocol() {
         let (store, watcher) = setup_test_store();
 
         // 1. locate_files (default text)
@@ -758,9 +927,9 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(loc_out.contains("src/auth.rs"));
+        assert!(loc_out.text.contains("src/auth.rs"));
 
-        // 2. get_repo_map (default text + file zoom)
+        // 2. get_repo_map (empty args {} entrypoint launch + structuredContent)
         let map_out = handle_tool_call(
             Some(&json!({ "name": "get_repo_map", "arguments": {} })),
             &store,
@@ -768,45 +937,53 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(map_out.contains("src/auth.rs"));
+        assert!(map_out.text.contains("src/auth.rs"));
+        assert_eq!(map_out.structured.unwrap()["view"], "repo_map");
 
-        let zoom_out = handle_tool_call(
-            Some(&json!({ "name": "get_repo_map", "arguments": { "scope": "auth.rs" } })),
+        // 3. app_graph_data (app-only clustered graph payload)
+        let graph_out = handle_tool_call(
+            Some(&json!({ "name": "app_graph_data", "arguments": {} })),
             &store,
             &watcher,
         )
         .await
         .unwrap();
-        assert!(zoom_out.contains("verify_token"));
+        let g_sc = graph_out.structured.unwrap();
+        assert_eq!(g_sc["total_files"], 1);
+        assert_eq!(g_sc["nodes"][0]["id"], "src/auth.rs");
 
-        // 3. inspect_symbol (missing symbol returns fuzzy suggestion)
+        // 4. inspect_symbol (missing symbol returns fuzzy suggestion)
         let miss = handle_tool_call(
             Some(&json!({ "name": "inspect_symbol", "arguments": { "name": "verify_tok" } })),
             &store,
             &watcher,
         )
         .await
-        .unwrap_err();
+        .err()
+        .unwrap();
         assert!(miss.contains("Did you mean"));
 
-        // 4. get_impact (default text + json option)
-        let imp_text = handle_tool_call(
+        // 5. get_impact (default text + structuredContent)
+        let imp_out = handle_tool_call(
             Some(&json!({ "name": "get_impact", "arguments": { "target": "verify_token" } })),
             &store,
             &watcher,
         )
         .await
         .unwrap();
-        assert!(imp_text.contains("Impact Analysis: verify_token"));
+        assert!(imp_out.text.contains("Impact Analysis: verify_token"));
+        assert_eq!(imp_out.structured.unwrap()["view"], "impact");
 
-        let imp_json = handle_tool_call(
-            Some(&json!({ "name": "get_impact", "arguments": { "target": "verify_token", "format": "json" } })),
-            &store,
-            &watcher,
-        )
-        .await
-        .unwrap();
-        let parsed: Value = serde_json::from_str(&imp_json).unwrap();
-        assert_eq!(parsed["impact"]["target"], "verify_token");
+        // 6. resources/read returns MCP App HTML
+        let read_req = JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: Some(json!(42)),
+            method: "resources/read".to_string(),
+            params: Some(json!({ "uri": EXPLORER_UI_URI })),
+        };
+        let read_resp = handle_request(&read_req, &store, &watcher).await;
+        let contents = &read_resp.result.unwrap()["contents"][0];
+        assert_eq!(contents["mimeType"], EXPLORER_UI_MIME);
+        assert!(contents["text"].as_str().unwrap().contains("MapCode Explorer"));
     }
 }

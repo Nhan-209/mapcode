@@ -233,6 +233,9 @@ pub fn compute_pagerank(store: &CodeStore) -> GraphRankings {
         if is_root_manifest(&path) {
             s += 0.12 * inv_n;
         }
+        if is_test_or_fixture(&path) {
+            s *= 0.30;
+        }
         in_degree.insert(path.clone(), in_deg[i]);
         out_degree.insert(path.clone(), out_deg[i]);
         scores.insert(path, s);
@@ -243,6 +246,18 @@ pub fn compute_pagerank(store: &CodeStore) -> GraphRankings {
         in_degree,
         out_degree,
     }
+}
+
+fn is_test_or_fixture(rel_path: &str) -> bool {
+    let lower = rel_path.to_lowercase();
+    lower.starts_with("tests/")
+        || lower.starts_with("test/")
+        || lower.starts_with("plans/")
+        || lower.contains("/tests/")
+        || lower.contains("/__tests__/")
+        || lower.contains("/fixtures/")
+        || lower.contains("/golden/")
+        || lower.contains("/mocks/")
 }
 
 fn is_root_manifest(rel_path: &str) -> bool {
@@ -812,6 +827,192 @@ pub fn format_repo_map_text(map: &RepoMapData) -> String {
     }
 
     out
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppGraphNode {
+    pub id: String,
+    pub layer: String,
+    pub language: String,
+    pub line_count: usize,
+    pub score: f64,
+    pub tags: Vec<String>,
+    pub summary: String,
+    pub key_items: Vec<String>,
+    pub in_degree: usize,
+    pub out_degree: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppGraphEdge {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppGraphData {
+    pub view: String,
+    pub total_files: usize,
+    pub clustered: bool,
+    pub nodes: Vec<AppGraphNode>,
+    pub edges: Vec<AppGraphEdge>,
+}
+
+/// Builds graph data for the Antigravity MCP App Side Pane (`app_graph_data`).
+/// Auto-clusters by directory when `total_files > 150` so large monorepos stay 60fps.
+pub fn build_app_graph_data(store: &CodeStore) -> AppGraphData {
+    let map = build_repo_map(store, None, MAX_MAP_BUDGET_TOKENS);
+    let mut all_summaries: Vec<FileSummary> = Vec::new();
+    all_summaries.extend(map.hubs_and_files);
+    all_summaries.extend(map.configs_and_docs);
+
+    let total_files = all_summaries.len();
+    let path_set: HashSet<String> = all_summaries.iter().map(|s| s.path.clone()).collect();
+
+    if total_files > 150 {
+        let mut dir_nodes: BTreeMap<String, Vec<FileSummary>> = BTreeMap::new();
+        for s in all_summaries {
+            let dir = Path::new(&s.path)
+                .parent()
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            let key = if dir.is_empty() || dir == "." {
+                ".".to_string()
+            } else {
+                dir
+            };
+            dir_nodes.entry(key).or_default().push(s);
+        }
+
+        let mut nodes = Vec::new();
+        for (dir, files) in &dir_nodes {
+            let total_lines: usize = files.iter().map(|f| f.line_count).sum();
+            let top_items: Vec<String> = files
+                .iter()
+                .take(5)
+                .map(|f| {
+                    Path::new(&f.path)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(&f.path)
+                        .to_string()
+                })
+                .collect();
+            let layer = infer_architectural_layer(dir);
+            nodes.push(AppGraphNode {
+                id: format!("{}/", dir),
+                layer,
+                language: format!("{} files", files.len()),
+                line_count: total_lines,
+                score: files.iter().map(|f| f.score).sum(),
+                tags: vec!["cluster".to_string()],
+                summary: format!("{} files in {}/", files.len(), dir),
+                key_items: top_items,
+                in_degree: files.iter().map(|f| f.in_degree).sum(),
+                out_degree: files.iter().map(|f| f.out_degree).sum(),
+            });
+        }
+
+        let mut edge_set: HashSet<(String, String)> = HashSet::new();
+        for (importer, items) in store.get_all_file_imports() {
+            let from_dir = Path::new(&importer)
+                .parent()
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            let from_id = if from_dir.is_empty() || from_dir == "." {
+                "./".to_string()
+            } else {
+                format!("{}/", from_dir)
+            };
+            for item in &items {
+                if !item.is_external {
+                    if let Some(target) =
+                        resolve_import_path_with_files(&path_set, &importer, &item.specifier)
+                    {
+                        let to_dir = Path::new(&target)
+                            .parent()
+                            .map(|p| p.to_string_lossy().replace('\\', "/"))
+                            .unwrap_or_default();
+                        let to_id = if to_dir.is_empty() || to_dir == "." {
+                            "./".to_string()
+                        } else {
+                            format!("{}/", to_dir)
+                        };
+                        if from_id != to_id {
+                            edge_set.insert((from_id.clone(), to_id));
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut edges: Vec<AppGraphEdge> = edge_set
+            .into_iter()
+            .map(|(from, to)| AppGraphEdge { from, to })
+            .collect();
+        edges.sort_by(|a, b| a.from.cmp(&b.from).then(a.to.cmp(&b.to)));
+
+        return AppGraphData {
+            view: "repo_map".to_string(),
+            total_files,
+            clustered: true,
+            nodes,
+            edges,
+        };
+    }
+
+    let nodes: Vec<AppGraphNode> = all_summaries
+        .into_iter()
+        .map(|s| {
+            let layer = if s.kind != FileKind::Code {
+                "config".to_string()
+            } else if s.tags.iter().any(|t| t == "entrypoint") {
+                "entrypoint".to_string()
+            } else {
+                infer_architectural_layer(&s.path)
+            };
+            AppGraphNode {
+                id: s.path,
+                layer,
+                language: s.language,
+                line_count: s.line_count,
+                score: (s.score * 10000.0).round() / 10000.0,
+                tags: s.tags,
+                summary: s.summary,
+                key_items: s.key_items,
+                in_degree: s.in_degree,
+                out_degree: s.out_degree,
+            }
+        })
+        .collect();
+
+    let mut edge_set: HashSet<(String, String)> = HashSet::new();
+    for (importer, items) in store.get_all_file_imports() {
+        for item in &items {
+            if !item.is_external {
+                if let Some(target) =
+                    resolve_import_path_with_files(&path_set, &importer, &item.specifier)
+                {
+                    if importer != target {
+                        edge_set.insert((importer.clone(), target));
+                    }
+                }
+            }
+        }
+    }
+    let mut edges: Vec<AppGraphEdge> = edge_set
+        .into_iter()
+        .map(|(from, to)| AppGraphEdge { from, to })
+        .collect();
+    edges.sort_by(|a, b| a.from.cmp(&b.from).then(a.to.cmp(&b.to)));
+
+    AppGraphData {
+        view: "repo_map".to_string(),
+        total_files,
+        clustered: false,
+        nodes,
+        edges,
+    }
 }
 
 #[cfg(test)]

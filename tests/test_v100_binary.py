@@ -80,7 +80,7 @@ def test_binary(binary_path: str):
         assert proc_loc.returncode == 0 and "src/auth.rs" in proc_loc.stdout
         print("[PASS] CLI locate")
 
-        # 5. MCP Stdio Server (5 slim tools)
+        # 5. MCP Stdio Server (5 slim model tools + 1 app-only UI tool + MCP App resources)
         reqs = [
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootPath": tmp}},
             {"jsonrpc": "2.0", "method": "notifications/initialized"},
@@ -90,6 +90,9 @@ def test_binary(binary_path: str):
             {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "inspect_symbol", "arguments": {"name": "verify_jwt_token"}}},
             {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "get_impact", "arguments": {"target": "verify_jwt_token"}}},
             {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "find_usages", "arguments": {"name": "verify_jwt_token"}}},
+            {"jsonrpc": "2.0", "id": 8, "method": "resources/list", "params": {}},
+            {"jsonrpc": "2.0", "id": 9, "method": "resources/read", "params": {"uri": "ui://mapcode/explorer.html"}},
+            {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "app_graph_data", "arguments": {}}},
         ]
         stdin_blob = "\n".join(json.dumps(r) for r in reqs) + "\n"
         proc_mcp, _ = run_cmd([binary_path, "serve", tmp], stdin_text=stdin_blob)
@@ -105,16 +108,35 @@ def test_binary(binary_path: str):
                 responses[obj["id"]] = obj
 
         tools = responses[2]["result"]["tools"]
-        tool_names = [t["name"] for t in tools]
-        assert tool_names == ["locate_files", "get_repo_map", "inspect_symbol", "get_impact", "find_usages"], (
-            f"Unexpected tools: {tool_names}"
+        model_tools = [
+            t["name"] for t in tools
+            if t.get("_meta", {}).get("ui", {}).get("visibility") != ["app"]
+        ]
+        assert model_tools == ["locate_files", "get_repo_map", "inspect_symbol", "get_impact", "find_usages"], (
+            f"Unexpected model tools: {model_tools}"
         )
+        app_tools = [
+            t["name"] for t in tools
+            if t.get("_meta", {}).get("ui", {}).get("visibility") == ["app"]
+        ]
+        assert app_tools == ["app_graph_data"], f"Unexpected app-only tools: {app_tools}"
+
         for req_id in (3, 4, 5, 6, 7):
             res = responses[req_id]["result"]
             assert res["isError"] is False, f"Tool call {req_id} returned error: {res}"
             text = res["content"][0]["text"]
             assert "verify_jwt_token" in text or "src/auth.rs" in text, f"Unexpected output for {req_id}: {text}"
-        print("[PASS] MCP 5-tool suite (locate_files, get_repo_map, inspect_symbol, get_impact, find_usages)")
+
+        # Verify MCP App resources (SEP-1865)
+        resources = responses[8]["result"]["resources"]
+        assert len(resources) == 1 and resources[0]["uri"] == "ui://mapcode/explorer.html"
+        assert resources[0]["mimeType"] == "text/html;profile=mcp-app"
+        read_res = responses[9]["result"]["contents"][0]
+        assert read_res["mimeType"] == "text/html;profile=mcp-app"
+        assert "<!DOCTYPE html>" in read_res["text"] and len(read_res["text"]) < 256 * 1024
+        graph_sc = responses[10]["result"]["structuredContent"]
+        assert graph_sc["total_files"] >= 4
+        print("[PASS] MCP 5-tool suite + SEP-1865 Side Pane MCP App (resources/list, resources/read, app_graph_data)")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,692 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MapCode Explorer</title>
+  <style>
+    :root {
+      --bg-1: var(--color-background-primary, #0f1117);
+      --bg-2: var(--color-background-secondary, #161a23);
+      --bg-3: var(--color-background-tertiary, #1e2433);
+      --fg-1: var(--color-text-primary, #e6edf3);
+      --fg-2: var(--color-text-secondary, #8b949e);
+      --border: var(--color-border-primary, #2b3245);
+      --accent: var(--color-ring-primary, #6366f1);
+      --info: var(--color-text-info, #38bdf8);
+      --ok: var(--color-text-success, #34d399);
+      --warn: var(--color-text-warning, #fbbf24);
+      --danger: var(--color-text-danger, #f87171);
+      --font: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    html[data-theme="light"] {
+      --bg-1: var(--color-background-primary, #ffffff);
+      --bg-2: var(--color-background-secondary, #f6f8fa);
+      --bg-3: var(--color-background-tertiary, #eaeef2);
+      --fg-1: var(--color-text-primary, #1f2328);
+      --fg-2: var(--color-text-secondary, #59636e);
+      --border: var(--color-border-primary, #d0d7de);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: var(--font);
+      background: var(--bg-1);
+      color: var(--fg-1);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      font-size: 13px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      background: var(--bg-2);
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 700;
+      font-size: 13px;
+      letter-spacing: 0.2px;
+    }
+    .brand-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, #38bdf8, #6366f1, #a855f7);
+    }
+    .tabs {
+      display: flex;
+      background: var(--bg-3);
+      border-radius: 6px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .tab {
+      border: none;
+      background: transparent;
+      color: var(--fg-2);
+      padding: 4px 10px;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 500;
+    }
+    .tab.active {
+      background: var(--bg-1);
+      color: var(--fg-1);
+      box-shadow: 0 1px 2px rgba(0,0,0,0.2);
+    }
+    .search-box {
+      flex: 1;
+      min-width: 140px;
+      background: var(--bg-1);
+      border: 1px solid var(--border);
+      color: var(--fg-1);
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-size: 12px;
+      outline: none;
+    }
+    .search-box:focus { border-color: var(--accent); }
+    .btn {
+      background: var(--bg-3);
+      color: var(--fg-1);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 9px;
+      font-size: 12px;
+      cursor: pointer;
+      font-weight: 500;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .btn-primary {
+      background: var(--accent);
+      color: #fff;
+      border-color: transparent;
+    }
+    .hud {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 5px 12px;
+      background: var(--bg-2);
+      border-bottom: 1px solid var(--border);
+      font-size: 11px;
+      color: var(--fg-2);
+      overflow-x: auto;
+    }
+    .hud b { color: var(--fg-1); }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      background: var(--bg-3);
+      border: 1px solid var(--border);
+    }
+    .pill.ok { color: var(--ok); }
+    .pill.warn { color: var(--warn); }
+    .pill.danger { color: var(--danger); }
+    .main {
+      flex: 1;
+      display: flex;
+      min-height: 0;
+      position: relative;
+    }
+    .canvas-wrap {
+      flex: 1;
+      position: relative;
+      overflow: hidden;
+      background: radial-gradient(circle at 20% 20%, rgba(99,102,241,0.06), transparent 60%);
+    }
+    svg#graph {
+      width: 100%;
+      height: 100%;
+      cursor: grab;
+      user-select: none;
+    }
+    svg#graph:active { cursor: grabbing; }
+    .node-card { cursor: pointer; transition: opacity 0.15s; }
+    .node-card rect {
+      fill: var(--bg-2);
+      stroke: var(--border);
+      stroke-width: 1.2;
+      rx: 7;
+    }
+    .node-card.hub rect { stroke: #6366f1; stroke-width: 1.8; }
+    .node-card.entrypoint rect { stroke: #38bdf8; stroke-width: 1.8; }
+    .node-card.selected rect { stroke: #a855f7; stroke-width: 2.4; fill: var(--bg-3); }
+    .node-card.impact-target rect { stroke: #f87171; fill: rgba(248,113,113,0.16); stroke-width: 2.2; }
+    .node-card.impact-direct rect { stroke: #fb923c; fill: rgba(251,146,60,0.12); stroke-width: 1.8; }
+    .node-card.impact-trans rect { stroke: #fbbf24; fill: rgba(251,191,36,0.10); stroke-width: 1.5; }
+    .node-title { fill: var(--fg-1); font-size: 11px; font-weight: 600; font-family: var(--mono); }
+    .node-sub { fill: var(--fg-2); font-size: 9.5px; }
+    .layer-hdr { fill: var(--fg-2); font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.8px; }
+    .edge { fill: none; stroke: var(--border); stroke-width: 1.2; opacity: 0.65; }
+    .edge.hi-in { stroke: #38bdf8; stroke-width: 2; opacity: 1; }
+    .edge.hi-out { stroke: #a855f7; stroke-width: 2; opacity: 1; }
+    .drawer {
+      width: 290px;
+      max-width: 45vw;
+      background: var(--bg-2);
+      border-left: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      overflow-y: auto;
+      padding: 12px;
+      gap: 10px;
+    }
+    .drawer.hidden { display: none; }
+    .drawer h3 { font-family: var(--mono); font-size: 12px; word-break: break-all; }
+    .drawer .meta { color: var(--fg-2); font-size: 11px; }
+    .drawer .section-title {
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.7px;
+      color: var(--fg-2);
+      margin-top: 4px;
+    }
+    .list-item {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 4px 6px;
+      border-radius: 4px;
+      background: var(--bg-3);
+      border: 1px solid var(--border);
+      word-break: break-word;
+    }
+    .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+    .toast {
+      position: absolute;
+      bottom: 12px;
+      left: 12px;
+      background: var(--bg-3);
+      border: 1px solid var(--accent);
+      color: var(--fg-1);
+      padding: 6px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      display: none;
+    }
+    .empty-state {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      color: var(--fg-2);
+      text-align: center;
+      padding: 20px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand"><span class="brand-dot"></span>MapCode</div>
+    <div class="tabs">
+      <button class="tab active" id="tab-arch" onclick="setView('arch')">Architecture</button>
+      <button class="tab" id="tab-impact" onclick="setView('impact')">Blast Radius</button>
+    </div>
+    <input class="search-box" id="search" placeholder="Filter files, dirs, symbols..." oninput="render()" />
+    <button class="btn" onclick="resetZoom()">Reset</button>
+    <button class="btn" onclick="loadFullGraph()">Refresh</button>
+  </header>
+
+  <div class="hud" id="hud">
+    <span>Files: <b id="hud-files">0</b></span>
+    <span>Hubs: <b id="hud-hubs">0</b></span>
+    <span>Mode: <b id="hud-mode">—</b></span>
+    <span class="pill ok" id="hud-savings">0 model tokens for UI</span>
+  </div>
+
+  <div class="main">
+    <div class="canvas-wrap" id="canvas-wrap">
+      <svg id="graph">
+        <g id="viewport"></g>
+      </svg>
+      <div class="empty-state" id="empty-state">
+        <div>Loading repository architecture map…</div>
+        <button class="btn btn-primary" onclick="loadFullGraph()">Load Graph</button>
+      </div>
+      <div class="toast" id="toast"></div>
+    </div>
+
+    <aside class="drawer hidden" id="drawer">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <span class="pill" id="d-kind">code</span>
+        <button class="btn" onclick="closeDrawer()">✕</button>
+      </div>
+      <h3 id="d-path"></h3>
+      <div class="meta" id="d-meta"></div>
+      <div id="d-summary" style="font-size:12px;line-height:1.4;"></div>
+      <div class="actions">
+        <button class="btn btn-primary" id="btn-attach" onclick="attachSelected()">Attach to Chat</button>
+        <button class="btn" id="btn-impact" onclick="inspectImpactSelected()">Blast Radius</button>
+      </div>
+      <div class="section-title">Key Symbols / Highlights</div>
+      <div id="d-items" style="display:flex;flex-direction:column;gap:4px;"></div>
+      <div class="section-title">Dependencies</div>
+      <div id="d-deps" style="display:flex;flex-direction:column;gap:4px;"></div>
+    </aside>
+  </div>
+
+  <script>
+    // --- Minimal SEP-1865 MCP Apps JSON-RPC Bridge over postMessage ---
+    let rpcId = 1;
+    const pending = new Map();
+    let hostCaps = {};
+
+    function sendRpc(method, params) {
+      const id = rpcId++;
+      return new Promise((resolve, reject) => {
+        pending.set(id, { resolve, reject });
+        window.parent.postMessage({ jsonrpc: "2.0", id, method, params }, "*");
+        setTimeout(() => {
+          if (pending.has(id)) {
+            pending.delete(id);
+            reject(new Error("RPC timeout: " + method));
+          }
+        }, 15000);
+      });
+    }
+
+    function sendNotif(method, params) {
+      window.parent.postMessage({ jsonrpc: "2.0", method, params }, "*");
+    }
+
+    function applyHostContext(ctx) {
+      if (!ctx) return;
+      if (ctx.theme) {
+        document.documentElement.setAttribute("data-theme", ctx.theme);
+      }
+      if (ctx.styles && ctx.styles.variables) {
+        const root = document.documentElement;
+        for (const [k, v] of Object.entries(ctx.styles.variables)) {
+          if (typeof v === "string") root.style.setProperty(k, v);
+        }
+      }
+    }
+
+    window.addEventListener("message", (ev) => {
+      const msg = ev.data;
+      if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
+
+      // Response to our outgoing request
+      if (msg.id !== undefined && !msg.method) {
+        const entry = pending.get(msg.id);
+        if (entry) {
+          pending.delete(msg.id);
+          if (msg.error) entry.reject(new Error(msg.error.message || "RPC error"));
+          else entry.resolve(msg.result);
+        }
+        return;
+      }
+
+      // Incoming host requests (ping)
+      if (msg.id !== undefined && msg.method === "ping") {
+        window.parent.postMessage({ jsonrpc: "2.0", id: msg.id, result: {} }, "*");
+        return;
+      }
+
+      // Incoming notifications
+      if (msg.method === "ui/notifications/host-context-changed") {
+        applyHostContext(msg.params);
+      } else if (msg.method === "ui/notifications/tool-result") {
+        handleToolResult(msg.params);
+      }
+    });
+
+    async function initBridge() {
+      try {
+        const res = await sendRpc("ui/initialize", {
+          protocolVersion: "2025-03-26",
+          appInfo: { name: "MapCode Explorer", version: "1.1.0" },
+          appCapabilities: {}
+        });
+        hostCaps = (res && res.hostCapabilities) || {};
+        applyHostContext(res && res.hostContext);
+        sendNotif("ui/notifications/initialized", {});
+      } catch (_) {
+        // Standalone browser preview fallback
+      }
+      if (!state.graph) {
+        loadFullGraph();
+      }
+    }
+
+    // --- Application State ---
+    const state = {
+      view: "arch",
+      graph: null,
+      impact: null,
+      selectedNode: null,
+      pan: { x: 24, y: 24, scale: 1 }
+    };
+
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.style.display = "block";
+      clearTimeout(el._t);
+      el._t = setTimeout(() => { el.style.display = "none"; }, 2600);
+    }
+
+    function setView(v) {
+      state.view = v;
+      document.getElementById("tab-arch").classList.toggle("active", v === "arch");
+      document.getElementById("tab-impact").classList.toggle("active", v === "impact");
+      render();
+    }
+
+    function handleToolResult(result) {
+      if (!result) return;
+      const sc = result.structuredContent;
+      if (!sc) return;
+      if (sc.view === "impact" && sc.impact) {
+        state.impact = sc;
+        setView("impact");
+      } else if (sc.view === "repo_map" || sc.nodes) {
+        if (sc.nodes) {
+          state.graph = sc;
+        } else {
+          // Compact repo_map summary arrived; pull full clustered graph via app-only tool
+          loadFullGraph();
+        }
+        setView("arch");
+      }
+    }
+
+    async function loadFullGraph() {
+      try {
+        const res = await sendRpc("tools/call", { name: "app_graph_data", arguments: {} });
+        if (res && res.structuredContent) {
+          state.graph = res.structuredContent;
+        } else if (res && res.content && res.content[0] && res.content[0].text) {
+          state.graph = JSON.parse(res.content[0].text);
+        }
+        render();
+      } catch (e) {
+        showToast("Graph refresh: " + e.message);
+      }
+    }
+
+    async function inspectImpactSelected() {
+      if (!state.selectedNode) return;
+      const target = state.selectedNode.id;
+      try {
+        const res = await sendRpc("tools/call", { name: "get_impact", arguments: { target } });
+        handleToolResult(res);
+      } catch (e) {
+        showToast("Impact failed: " + e.message);
+      }
+    }
+
+    async function attachSelected() {
+      if (!state.selectedNode) return;
+      const n = state.selectedNode;
+      const snippet = `MapCode selected ${n.id} (${n.line_count || 0}L): ${n.summary || ""}` +
+        (n.key_items && n.key_items.length ? `\nKey items: ${n.key_items.join(", ")}` : "");
+      try {
+        await sendRpc("ui/update-model-context", {
+          content: [{
+            type: "text",
+            text: snippet,
+            _meta: {
+              "com.google.antigravity/ui": {
+                label: n.id,
+                description: n.summary || "Attached from MapCode Explorer"
+              }
+            }
+          }]
+        });
+        showToast("Attached " + n.id + " to chat context");
+      } catch (e) {
+        showToast("Attach unavailable in this view");
+      }
+    }
+
+    function openDrawer(node) {
+      state.selectedNode = node;
+      const d = document.getElementById("drawer");
+      d.classList.remove("hidden");
+      document.getElementById("d-kind").textContent = (node.tags && node.tags.join(", ")) || node.layer || "file";
+      document.getElementById("d-path").textContent = node.id;
+      document.getElementById("d-meta").textContent =
+        `${node.language || ""} · ${node.line_count || 0}L · in:${node.in_degree || 0} out:${node.out_degree || 0}`;
+      document.getElementById("d-summary").textContent = node.summary || "";
+
+      const itemsEl = document.getElementById("d-items");
+      itemsEl.innerHTML = "";
+      (node.key_items || []).forEach(it => {
+        const div = document.createElement("div");
+        div.className = "list-item";
+        div.textContent = it;
+        itemsEl.appendChild(div);
+      });
+      if (!itemsEl.children.length) {
+        itemsEl.innerHTML = '<div class="meta">No highlights</div>';
+      }
+
+      const depsEl = document.getElementById("d-deps");
+      depsEl.innerHTML = "";
+      if (state.graph && state.graph.edges) {
+        const outs = state.graph.edges.filter(e => e.from === node.id).map(e => "→ " + e.to);
+        const ins = state.graph.edges.filter(e => e.to === node.id).map(e => "← " + e.from);
+        [...outs.slice(0, 8), ...ins.slice(0, 8)].forEach(line => {
+          const div = document.createElement("div");
+          div.className = "list-item";
+          div.textContent = line;
+          depsEl.appendChild(div);
+        });
+      }
+      if (!depsEl.children.length) {
+        depsEl.innerHTML = '<div class="meta">No internal edges</div>';
+      }
+      render();
+    }
+
+    function closeDrawer() {
+      state.selectedNode = null;
+      document.getElementById("drawer").classList.add("hidden");
+      render();
+    }
+
+    // --- Pan & Zoom ---
+    const svg = document.getElementById("graph");
+    let dragging = false, dragStart = { x: 0, y: 0 };
+    svg.addEventListener("mousedown", (e) => {
+      if (e.target.closest(".node-card")) return;
+      dragging = true;
+      dragStart = { x: e.clientX - state.pan.x, y: e.clientY - state.pan.y };
+    });
+    window.addEventListener("mousemove", (e) => {
+      if (!dragging) return;
+      state.pan.x = e.clientX - dragStart.x;
+      state.pan.y = e.clientY - dragStart.y;
+      applyTransform();
+    });
+    window.addEventListener("mouseup", () => { dragging = false; });
+    svg.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.1 : 0.9;
+      state.pan.scale = Math.max(0.3, Math.min(2.5, state.pan.scale * factor));
+      applyTransform();
+    }, { passive: false });
+
+    function resetZoom() {
+      state.pan = { x: 24, y: 24, scale: 1 };
+      applyTransform();
+    }
+
+    function applyTransform() {
+      const vp = document.getElementById("viewport");
+      vp.setAttribute("transform", `translate(${state.pan.x},${state.pan.y}) scale(${state.pan.scale})`);
+    }
+
+    function svgEl(tag, attrs = {}) {
+      const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+      return el;
+    }
+
+    function render() {
+      const vp = document.getElementById("viewport");
+      vp.innerHTML = "";
+      const empty = document.getElementById("empty-state");
+      const q = (document.getElementById("search").value || "").trim().toLowerCase();
+
+      if (state.view === "impact") {
+        renderImpact(vp, empty);
+        return;
+      }
+
+      if (!state.graph || !state.graph.nodes || state.graph.nodes.length === 0) {
+        empty.style.display = "flex";
+        return;
+      }
+      empty.style.display = "none";
+
+      const g = state.graph;
+      const hubsCount = g.nodes.filter(n => (n.tags || []).includes("hub")).length;
+      document.getElementById("hud-files").textContent = g.total_files || g.nodes.length;
+      document.getElementById("hud-hubs").textContent = hubsCount;
+      document.getElementById("hud-mode").textContent = g.clustered ? "clustered" : "files";
+
+      const nodes = q
+        ? g.nodes.filter(n =>
+            n.id.toLowerCase().includes(q) ||
+            (n.summary || "").toLowerCase().includes(q) ||
+            (n.key_items || []).some(k => k.toLowerCase().includes(q)))
+        : g.nodes;
+
+      // Group nodes into architectural layer columns
+      const layerOrder = ["entrypoint", "api", "service", "core", "model", "utility", "general", "config"];
+      const cols = new Map();
+      nodes.forEach(n => {
+        const l = layerOrder.includes(n.layer) ? n.layer : "general";
+        if (!cols.has(l)) cols.set(l, []);
+        cols.get(l).push(n);
+      });
+
+      const activeLayers = layerOrder.filter(l => cols.has(l));
+      const colW = 230, rowH = 62, cardW = 200, cardH = 48;
+      const pos = new Map();
+
+      activeLayers.forEach((layer, ci) => {
+        const x = ci * colW;
+        const hdr = svgEl("text", { x: x + 4, y: 14, class: "layer-hdr" });
+        hdr.textContent = `${layer} (${cols.get(layer).length})`;
+        vp.appendChild(hdr);
+
+        cols.get(layer).forEach((n, ri) => {
+          const y = 26 + ri * rowH;
+          pos.set(n.id, { x, y, cx: x + cardW / 2, cy: y + cardH / 2 });
+        });
+      });
+
+      // Draw edges first
+      const selId = state.selectedNode && state.selectedNode.id;
+      (g.edges || []).forEach(e => {
+        const a = pos.get(e.from);
+        const b = pos.get(e.to);
+        if (!a || !b) return;
+        const dx = (b.cx - a.cx) * 0.45;
+        const d = `M ${a.cx} ${a.cy} C ${a.cx + dx} ${a.cy}, ${b.cx - dx} ${b.cy}, ${b.cx} ${b.cy}`;
+        let cls = "edge";
+        if (selId === e.from) cls += " hi-out";
+        else if (selId === e.to) cls += " hi-in";
+        vp.appendChild(svgEl("path", { d, class: cls }));
+      });
+
+      // Draw node cards
+      nodes.forEach(n => {
+        const p = pos.get(n.id);
+        if (!p) return;
+        const grp = svgEl("g", {
+          class: "node-card"
+            + ((n.tags || []).includes("hub") ? " hub" : "")
+            + ((n.tags || []).includes("entrypoint") ? " entrypoint" : "")
+            + (selId === n.id ? " selected" : ""),
+          transform: `translate(${p.x},${p.y})`
+        });
+        grp.addEventListener("click", () => openDrawer(n));
+        grp.appendChild(svgEl("rect", { width: cardW, height: cardH }));
+
+        const shortName = n.id.length > 26 ? "…" + n.id.slice(-25) : n.id;
+        const title = svgEl("text", { x: 8, y: 19, class: "node-title" });
+        title.textContent = shortName;
+        grp.appendChild(title);
+
+        const sub = svgEl("text", { x: 8, y: 36, class: "node-sub" });
+        const meta = `${n.line_count || 0}L · ${n.language || ""}` +
+          ((n.tags && n.tags.length) ? ` [${n.tags.join(",")}]` : "");
+        sub.textContent = meta.slice(0, 32);
+        grp.appendChild(sub);
+
+        vp.appendChild(grp);
+      });
+
+      applyTransform();
+    }
+
+    function renderImpact(vp, empty) {
+      if (!state.impact || !state.impact.impact) {
+        empty.style.display = "flex";
+        empty.innerHTML = '<div>No blast-radius analysis loaded yet.</div><div class="meta">Select any file in Architecture view and click "Blast Radius", or ask the AI to call get_impact().</div>';
+        return;
+      }
+      empty.style.display = "none";
+      const imp = state.impact.impact;
+      document.getElementById("hud-mode").textContent = `risk ${imp.risk_score}/100 (${imp.risk_rating})`;
+
+      // Column 0: Target, Column 1: Direct callers, Column 2: Transitive callers, Column 3: Entrypoints
+      const cols = [
+        { title: "Target", cls: "impact-target", items: [{ label: imp.target, sub: `Risk ${imp.risk_score}/100 (${imp.risk_rating})` }] },
+        { title: `Direct Callers (${imp.direct_callers.length})`, cls: "impact-direct", items: imp.direct_callers.slice(0, 12).map(c => ({ label: c.name, sub: `${c.file_path}:${c.start_line}` })) },
+        { title: `Transitive (${imp.transitive_callers.length})`, cls: "impact-trans", items: imp.transitive_callers.slice(0, 12).map(c => ({ label: c.name, sub: `${c.file_path}:${c.start_line}` })) },
+        { title: `Entrypoints (${imp.reachable_entrypoints.length})`, cls: "entrypoint", items: imp.reachable_entrypoints.slice(0, 12).map(e => ({ label: e.name, sub: `${e.category} · ${e.file_path}:${e.line}` })) }
+      ];
+
+      const colW = 230, rowH = 58, cardW = 200, cardH = 44;
+      cols.forEach((col, ci) => {
+        const x = ci * colW;
+        const hdr = svgEl("text", { x: x + 4, y: 14, class: "layer-hdr" });
+        hdr.textContent = col.title;
+        vp.appendChild(hdr);
+
+        col.items.forEach((it, ri) => {
+          const y = 26 + ri * rowH;
+          if (ci > 0) {
+            const d = `M ${200} ${48} C ${200 + 60} ${48}, ${x - 60} ${y + 22}, ${x} ${y + 22}`;
+            vp.appendChild(svgEl("path", { d, class: "edge hi-in" }));
+          }
+          const grp = svgEl("g", { class: `node-card ${col.cls}`, transform: `translate(${x},${y})` });
+          grp.appendChild(svgEl("rect", { width: cardW, height: cardH }));
+          const t = svgEl("text", { x: 8, y: 18, class: "node-title" });
+          t.textContent = it.label.slice(0, 26);
+          grp.appendChild(t);
+          const s = svgEl("text", { x: 8, y: 34, class: "node-sub" });
+          s.textContent = it.sub.slice(0, 32);
+          grp.appendChild(s);
+          vp.appendChild(grp);
+        });
+      });
+      applyTransform();
+    }
+
+    initBridge();
+  </script>
+</body>
+</html>
