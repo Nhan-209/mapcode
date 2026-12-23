@@ -1,0 +1,14 @@
+{
+  "name": "mapcode",
+  "displayName": "MapCode",
+  "description": "Antigravity-native code intelligence plugin with PageRank 2-tier repo mapping, BM25 + 1-hop file routing, and 5 compact-text MCP tools.",
+  "version": "1.0.0",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Show me the architecture and core hub files of this repository",
+    "Locate the files responsible for authentication and list the exact lines to read",
+    "Analyze the blast radius and affected entrypoints before I refactor this function"
+  ],
+  "author": "MapCode Contributors",
+  "repository": "https://github.com/Nhan-209/mapcode"
+}

@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build-release:
-    name: Build (${{ matrix.target }})
+    name: Build & Package (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -20,11 +20,11 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             binary_name: mapcode.exe
-            asset_name: mapcode-windows-x64.zip
+            asset_name: mapcode-plugin-windows-x64.zip
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             binary_name: mapcode
-            asset_name: mapcode-linux-x64.tar.gz
+            asset_name: mapcode-plugin-linux-x64.tar.gz
 
     steps:
       - name: Checkout code
@@ -43,16 +43,28 @@ jobs:
       - name: Build release binary
         run: cargo build --release --target ${{ matrix.target }}
 
-      - name: Package binary (Windows)
+      - name: Run v1.0 Binary Smoke & Contract Tests
+        run: python tests/test_v100_binary.py target/${{ matrix.target }}/release/${{ matrix.binary_name }}
+
+      - name: Assemble Antigravity Plugin Bundle (Windows)
         if: matrix.os == 'windows-latest'
         shell: pwsh
         run: |
-          Compress-Archive -Path target/${{ matrix.target }}/release/${{ matrix.binary_name }} -DestinationPath ${{ matrix.asset_name }}
+          New-Item -ItemType Directory -Force -Path dist/mapcode/bin | Out-Null
+          Copy-Item -Recurse -Force plugin/* dist/mapcode/
+          Copy-Item -Force target/${{ matrix.target }}/release/${{ matrix.binary_name }} dist/mapcode/bin/${{ matrix.binary_name }}
+          Compress-Archive -Path dist/mapcode -DestinationPath ${{ matrix.asset_name }} -Force
 
-      - name: Package binary (Unix)
+      - name: Assemble Antigravity Plugin Bundle (Linux)
         if: matrix.os != 'windows-latest'
         run: |
-          tar -czvf ${{ matrix.asset_name }} -C target/${{ matrix.target }}/release ${{ matrix.binary_name }}
+          mkdir -p dist/mapcode/bin
+          cp -r plugin/* dist/mapcode/
+          cp target/${{ matrix.target }}/release/${{ matrix.binary_name }} dist/mapcode/bin/${{ matrix.binary_name }}
+          chmod +x dist/mapcode/bin/${{ matrix.binary_name }}
+          sed -i 's|./bin/mapcode\.exe|./bin/mapcode|g' dist/mapcode/hooks.json dist/mapcode/mcp_config.json
+          python3 -c 'import json; json.load(open("dist/mapcode/hooks.json")); json.load(open("dist/mapcode/mcp_config.json"))'
+          tar -czvf ${{ matrix.asset_name }} -C dist mapcode
 
       - name: Upload Build Artifact
         uses: actions/upload-artifact@v4

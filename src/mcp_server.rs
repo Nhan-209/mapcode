@@ -669,14 +669,14 @@ async fn handle_tool_call(
             let limit = arg_usize(args, &["limit"]).unwrap_or(50);
 
             if use_regex {
-                let matches = crate::search::search_text(store, pattern, true, false, scope, limit)?;
+                let matches = crate::search::search_text_in_workspace(store, pattern, true, scope, limit)?;
                 if want_json {
                     serde_json::to_string_pretty(&matches).map_err(|e| e.to_string())
                 } else {
                     Ok(crate::format::format_matches(&matches, limit, "matches"))
                 }
             } else {
-                let matches = crate::search::find_references(store, pattern, scope, limit)?;
+                let matches = crate::search::find_references_in_workspace(store, pattern, scope, limit)?;
                 if want_json {
                     serde_json::to_string_pretty(&matches).map_err(|e| e.to_string())
                 } else {

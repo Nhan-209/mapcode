@@ -18,6 +18,43 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Validate Antigravity Plugin Bundle
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+
+          with open("plugin/plugin.json", "r", encoding="utf-8") as f:
+              pj = json.load(f)
+          allowed = {
+              "name", "displayName", "description", "version",
+              "logo", "suggestedPrompts", "author", "homepage",
+              "repository", "disabled",
+          }
+          unknown = set(pj.keys()) - allowed
+          assert not unknown, f"Unknown plugin.json keys: {unknown}"
+          assert pj.get("name") == "mapcode", "plugin.json name must be 'mapcode'"
+          assert len(pj.get("suggestedPrompts", [])) <= 3, "At most 3 suggestedPrompts allowed"
+          assert os.path.isfile(os.path.join("plugin", pj["logo"])), "logo asset missing"
+
+          with open("plugin/hooks.json", "r", encoding="utf-8") as f:
+              hj = json.load(f)
+          assert "SessionStart" in hj.get("hooks", {}), "SessionStart hook missing"
+          assert "PostToolUse" in hj.get("hooks", {}), "PostToolUse hook missing"
+
+          with open("plugin/mcp_config.json", "r", encoding="utf-8") as f:
+              mj = json.load(f)
+          assert "mapcode" in mj.get("mcpServers", {}), "mapcode MCP server missing"
+
+          with open("plugin/rules/AGENTS.md", "r", encoding="utf-8") as f:
+              rules = f.read()
+          est_tokens = (len(rules.encode("utf-8")) + 3) // 4
+          assert est_tokens <= 160, f"rules/AGENTS.md too large: {est_tokens} tokens (> 160)"
+          assert not rules.lstrip().startswith("---"), "rules/AGENTS.md must not have frontmatter"
+
+          assert os.path.isfile("plugin/skills/mapcode/SKILL.md"), "SKILL.md missing"
+          print(f"[PASS] Antigravity plugin bundle valid (AGENTS.md ~{est_tokens} tokens)")
+          PY
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:

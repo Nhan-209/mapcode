@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "mapcode": {
+      "command": "./bin/mapcode.exe",
+      "args": ["serve"]
+    }
+  }
+}

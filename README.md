@@ -1,62 +1,50 @@
-# MapCode
+# MapCode v1.0 — Antigravity-Native Code Intelligence Plugin
 
-In-memory code map MCP server for AI coding assistants. Parses codebase with Tree-sitter, indexes symbols and relationships in RAM, and caches persistently to `.mapcode/cache.json`.
+MapCode is an Antigravity-native code intelligence plugin written in Rust. It parses your codebase with Tree-sitter, ranks files with damped PageRank, indexes key config/docs/CI/schema files, auto-injects an ultra-compact codebase map at session start (`<= 1,200` tokens, `<20ms` warm load), and exposes **5 compact-text-first MCP tools** so AI knows the exact file and line range to read via native `read_file`.
 
-## Supported Languages
+## Supported Languages & Non-Code Files
 
-- Rust (.rs)
-- Python (.py)
-- TypeScript / JavaScript (.ts, .tsx, .js, .jsx)
-- Lua (.lua)
-- Go (.go)
-- C / C++ (.c, .cpp, .cc, .h, .hpp)
+- **Code (Tree-sitter AST):** Rust (`.rs`), Python (`.py`), TypeScript/JavaScript (`.ts`, `.tsx`, `.js`, `.jsx`), Go (`.go`), C/C++ (`.c`, `.cpp`, `.h`, `.hpp`), Lua (`.lua`)
+- **Configs, Docs, CI & Schemas:** `README.md`, `docs/*.md`, `Cargo.toml`, `package.json`, `pyproject.toml`, `tsconfig.json`, `Dockerfile`, `.github/workflows/*.yml`, `docker-compose*.yml`, `*.sql`, `*.prisma`
 
-## Installation
+## 1-Step Antigravity Plugin Installation
 
-Download the binary for your platform from GitHub Releases:
-- Windows: mapcode-windows-x64.zip (extract mapcode.exe)
-- Linux: mapcode-linux-x64.tar.gz (extract mapcode)
+1. Download the plugin archive for your OS from [GitHub Releases](https://github.com/Nhan-209/mapcode/releases):
+   - **Windows x64:** `mapcode-plugin-windows-x64.zip`
+   - **Linux x64:** `mapcode-plugin-linux-x64.tar.gz`
+2. Extract the `mapcode/` folder into your Antigravity plugins directory:
+   - **Windows:** `%USERPROFILE%\.gemini\config\plugins\mapcode\`
+   - **Linux/macOS:** `~/.gemini/config/plugins/mapcode/`
+3. Enable **MapCode** in Antigravity Customizations. (If you previously configured a standalone global `mapcode` MCP server, remove that duplicate entry.)
 
-Place the binary in your PATH or an accessible directory.
+The bundle ships with:
+- `plugin.json` — Plugin metadata & starter prompts
+- `hooks.json` — `SessionStart` auto-map injection (`<= 1,200` tokens) + `PostToolUse` incremental cache refresh (`<5ms`)
+- `mcp_config.json` — Slim 5-tool stdio MCP server
+- `rules/AGENTS.md` — Razor-thin navigation rules (~115 tokens)
+- `skills/mapcode/SKILL.md` — On-demand deep runbooks
 
-## MCP Client Configuration
+## The 5 Slim MCP Tools
 
-Add to your MCP client config (Claude Desktop, Cursor, Antigravity, Cline, Roo-Code):
+All 5 tools default to compact text output (`format: "text"`) with optional `format: "json"`.
 
-```json
-{
-  "mcpServers": {
-    "mapcode": {
-      "command": "path/to/mapcode.exe"
-    }
-  }
-}
-```
-
-The workspace directory is detected automatically on initialization. You can switch to any other project at runtime using `set_workspace`.
-
-## Tools
-
-| Tool | Parameters | Description |
+| Tool | Parameters | Purpose |
 | --- | --- | --- |
-| set_workspace | path | Switch or re-index the active workspace directory at runtime. |
-| get_file_outline | path, workspace_path? | Symbols outline in a file (functions, classes, structs, signatures, line numbers). |
-| find_definition | name, file_path?, container?, workspace_path? | Find exact definition location of a symbol. |
-| get_call_graph | name, file_path?, container?, workspace_path? | Bidirectional call graph (callers with line numbers, callees with candidate definitions). |
-| fuzzy_search_symbols | query, kind?, limit?, workspace_path? | Fuzzy search symbols across codebase with Jaro-Winkler ranking. |
-| get_project_stats | workspace_path? | Total files, total symbols, functions, types, and language breakdown. |
-| get_dependencies | path, workspace_path? | Forward and reverse file dependencies (imports, external imports, imported_by, circular cycles). |
-| get_type_graph | name?, workspace_path? | Type inheritance hierarchy (supertypes, subtypes, traits/interfaces, struct embedding, associated methods). |
-| get_entrypoints | category?, workspace_path? | Detect entrypoints: startup (main), http (API routes), cli (commands), worker (background handlers). |
-| get_architecture_map | workspace_path? | Hierarchical module tree with inferred layer (api, service, model, utility) and Martin coupling metrics (Ca, Ce, Instability). |
-| get_impact_analysis | target, max_depth?, workspace_path? | Blast radius analysis: upstream caller chains, affected files, reachable entrypoints, risk score (0-100). |
+| `locate_files` | `query`, `scope?`, `limit?`, `format?`, `workspace_path?` | Field-weighted BM25 + 1-hop dependency graph file router returning exact `StartLine..EndLine` slices. |
+| `get_repo_map` | `scope?`, `budget_tokens?`, `format?`, `workspace_path?` | PageRank 2-tier repo map, directory zoom, or single-file outline + dependencies. |
+| `inspect_symbol` | `name`, `file_path?`, `container?`, `include_code?`, `include_graph?`, `context_lines?`, `format?`, `workspace_path?` | Single-call symbol deep dive: definition, source slice, callers/callees, and type hierarchy. |
+| `get_impact` | `target`, `max_depth?`, `format?`, `workspace_path?` | Pre-refactor blast radius: direct/transitive callers, affected files, circular deps, reachable entrypoints, and risk score (0–100). |
+| `find_usages` | `name`, `scope?`, `regex?`, `limit?`, `format?`, `workspace_path?` | Whole-word AST-aware symbol references with `[def]` tags, or raw text/regex search (`regex: true`). |
 
-## How It Works
+## CLI Usage
 
-- Indexing: Walks the project directory respecting .gitignore, parses syntax trees with Tree-sitter, indexes symbols in concurrent DashMaps.
-- Cache: Stores parsed metadata in .mapcode/cache.json using atomic file writes. Warm startup loads in ~35ms without re-parsing unchanged files.
-- File Watcher: Background watcher updates individual modified files incrementally and syncs cache with debouncing.
-- Communication: Standard JSON-RPC 2.0 over stdio. All logs are directed to stderr.
+```bash
+mapcode map --dir . --budget 1200       # Print adaptive PageRank repo map
+mapcode locate "auth token refresh"     # Laser-locate top files & line slices
+mapcode hook session-start --budget 1200
+mapcode hook post-edit
+mapcode serve .                         # Start stdio MCP server
+```
 
 ## License
 

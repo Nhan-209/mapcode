@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
+  <defs>
+    <linearGradient id="mc-grad" x1="16" y1="16" x2="112" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="55%" stop-color="#6366F1"/>
+      <stop offset="100%" stop-color="#A855F7"/>
+    </linearGradient>
+  </defs>
+  <!-- Outer hexagonal badge with ~10% margin -->
+  <path d="M64 14L107 39V89L64 114L21 89V39L64 14Z" stroke="url(#mc-grad)" stroke-width="6" stroke-linejoin="round" fill="rgba(99,102,241,0.12)"/>
+  <!-- Graph edges connecting hub to satellite nodes -->
+  <line x1="64" y1="64" x2="40" y2="46" stroke="#38BDF8" stroke-width="4" stroke-linecap="round"/>
+  <line x1="64" y1="64" x2="88" y2="46" stroke="#818CF8" stroke-width="4" stroke-linecap="round"/>
+  <line x1="64" y1="64" x2="42" y2="86" stroke="#6366F1" stroke-width="4" stroke-linecap="round"/>
+  <line x1="64" y1="64" x2="86" y2="86" stroke="#A855F7" stroke-width="4" stroke-linecap="round"/>
+  <line x1="40" y1="46" x2="88" y2="46" stroke="#38BDF8" stroke-width="2.5" stroke-dasharray="4 4" opacity="0.75"/>
+  <!-- Satellite nodes -->
+  <circle cx="40" cy="46" r="7.5" fill="#38BDF8"/>
+  <circle cx="88" cy="46" r="7.5" fill="#818CF8"/>
+  <circle cx="42" cy="86" r="7.5" fill="#6366F1"/>
+  <circle cx="86" cy="86" r="7.5" fill="#A855F7"/>
+  <!-- Central PageRank Hub -->
+  <circle cx="64" cy="64" r="12" fill="url(#mc-grad)"/>
+  <circle cx="64" cy="64" r="4.5" fill="#FFFFFF"/>
+</svg>
