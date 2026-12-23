@@ -293,6 +293,7 @@ mod tests {
                 }],
                 types: vec![],
                 entrypoints: vec![],
+                ..Default::default()
             },
         );
 
@@ -310,6 +311,7 @@ mod tests {
                 }],
                 types: vec![],
                 entrypoints: vec![],
+                ..Default::default()
             },
         );
 

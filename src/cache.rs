@@ -7,14 +7,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::parser::{parse_file_result, ParsedFileResult, SupportedLanguage, Symbol};
+use crate::config_parser::{is_supported_non_code, parse_non_code_file, MAX_NON_CODE_BYTES};
+use crate::parser::{parse_file_result, FileInfo, FileKind, ParsedFileResult, SupportedLanguage, Symbol};
 use crate::store::{CodeStore, Entrypoint, ImportItem, TypeRelation};
 use crate::watcher::{relative_to_root, should_ignore, strip_unc_prefix};
 
 pub const CACHE_DIR_NAME: &str = ".mapcode";
 pub const CACHE_FILE_NAME: &str = "cache.json";
 pub const GIT_FALLBACK_FILE_NAME: &str = "mapcode_cache.json";
-pub const CACHE_SCHEMA_VERSION: u32 = 2;
+pub const CACHE_SCHEMA_VERSION: u32 = 3;
 
 /// Deterministic 64-bit FNV-1a hash algorithm for fast, persistent content hashing.
 pub fn compute_fnv1a_hash(data: &[u8]) -> u64 {
@@ -54,6 +55,8 @@ pub struct FileCacheEntry {
     pub types: Vec<TypeRelation>,
     #[serde(default)]
     pub entrypoints: Vec<Entrypoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_info: Option<FileInfo>,
 }
 
 /// Top-level schema of `.mapcode/cache.json`.
@@ -209,6 +212,7 @@ pub fn persist_store_to_cache(store: &Arc<CodeStore>, root: &Path) -> Result<Pat
         let entrypoints = store.get_file_entrypoints(&rel_path);
 
         let existing_hash = project_cache.files.get(&rel_path).and_then(|f| f.content_hash);
+        let file_info = store.get_file_info(&rel_path);
 
         project_cache.files.insert(
             rel_path.clone(),
@@ -221,6 +225,38 @@ pub fn persist_store_to_cache(store: &Arc<CodeStore>, root: &Path) -> Result<Pat
                 imports,
                 types,
                 entrypoints,
+                file_info,
+            },
+        );
+    }
+
+    // Also persist indexed non-code files (docs, configs, CI, schemas)
+    for (rel_path, info) in store.get_all_file_info() {
+        if current_files.contains(&rel_path) {
+            continue;
+        }
+        current_files.insert(rel_path.clone());
+
+        let full_path = clean_root.join(&rel_path);
+        let (mtime_nanos, file_size) = if let Ok(meta) = fs::metadata(&full_path) {
+            (get_mtime_nanos(&meta), meta.len())
+        } else {
+            (0, 0)
+        };
+        let existing_hash = project_cache.files.get(&rel_path).and_then(|f| f.content_hash);
+
+        project_cache.files.insert(
+            rel_path.clone(),
+            FileCacheEntry {
+                relative_path: rel_path,
+                mtime_nanos,
+                file_size,
+                content_hash: existing_hash,
+                symbols: Vec::new(),
+                imports: Vec::new(),
+                types: Vec::new(),
+                entrypoints: Vec::new(),
+                file_info: Some(info),
             },
         );
     }
@@ -229,6 +265,103 @@ pub fn persist_store_to_cache(store: &Arc<CodeStore>, root: &Path) -> Result<Pat
     project_cache.files.retain(|k, _| current_files.contains(k));
 
     save_cache(&clean_root, &project_cache)
+}
+
+/// Fast synchronous single-file cache refresh for Antigravity `PostToolUse` hooks.
+/// Returns `Ok(true)` if the cache was updated, `Ok(false)` if no update was needed.
+pub fn update_single_file_cache(root: &Path, target_path: &Path) -> Result<bool, String> {
+    let clean_root = strip_unc_prefix(root);
+    let clean_target = strip_unc_prefix(target_path);
+    let abs_target = if clean_target.is_absolute() {
+        clean_target
+    } else {
+        clean_root.join(&clean_target)
+    };
+
+    let rel_str = match relative_to_root(&abs_target, &clean_root) {
+        Some(r) if !r.is_empty() => r,
+        _ => return Ok(false),
+    };
+
+    if should_ignore(Path::new(&rel_str)) {
+        return Ok(false);
+    }
+
+    let mut project_cache = match load_cache(&clean_root) {
+        Some(c) => c,
+        None => return Ok(false),
+    };
+
+    if !abs_target.exists() {
+        if project_cache.files.remove(&rel_str).is_some() {
+            save_cache(&clean_root, &project_cache)?;
+            return Ok(true);
+        }
+        return Ok(false);
+    }
+
+    if !abs_target.is_file() {
+        return Ok(false);
+    }
+
+    let metadata = fs::metadata(&abs_target).map_err(|e| e.to_string())?;
+    let mtime_nanos = get_mtime_nanos(&metadata);
+    let file_size = metadata.len();
+
+    if let Some(lang) = SupportedLanguage::from_path(&abs_target) {
+        let content = fs::read_to_string(&abs_target).map_err(|e| e.to_string())?;
+        let parsed = parse_file_result(&rel_str, &content, lang).unwrap_or_default();
+        let hash = compute_fnv1a_hash(content.as_bytes());
+        let info = FileInfo {
+            relative_path: rel_str.clone(),
+            kind: FileKind::Code,
+            language: lang.name().to_string(),
+            line_count: parsed.line_count,
+            module_doc: parsed.module_doc.clone(),
+            highlights: Vec::new(),
+        };
+        project_cache.files.insert(
+            rel_str.clone(),
+            FileCacheEntry {
+                relative_path: rel_str,
+                mtime_nanos,
+                file_size,
+                content_hash: Some(hash),
+                symbols: parsed.symbols,
+                imports: parsed.imports,
+                types: parsed.types,
+                entrypoints: parsed.entrypoints,
+                file_info: Some(info),
+            },
+        );
+        save_cache(&clean_root, &project_cache)?;
+        return Ok(true);
+    } else if let Some(kind) = is_supported_non_code(&abs_target) {
+        if file_size > MAX_NON_CODE_BYTES {
+            return Ok(false);
+        }
+        let content = fs::read_to_string(&abs_target).map_err(|e| e.to_string())?;
+        let info = parse_non_code_file(&rel_str, &content, kind);
+        let hash = compute_fnv1a_hash(content.as_bytes());
+        project_cache.files.insert(
+            rel_str.clone(),
+            FileCacheEntry {
+                relative_path: rel_str,
+                mtime_nanos,
+                file_size,
+                content_hash: Some(hash),
+                symbols: Vec::new(),
+                imports: Vec::new(),
+                types: Vec::new(),
+                entrypoints: Vec::new(),
+                file_info: Some(info),
+            },
+        );
+        save_cache(&clean_root, &project_cache)?;
+        return Ok(true);
+    }
+
+    Ok(false)
 }
 
 /// Statistics collected during initial project loading.
@@ -253,11 +386,21 @@ pub fn load_or_scan_project(store: &Arc<CodeStore>, root: &Path) -> WarmStartupS
     let mut project_cache = existing_cache.unwrap_or_else(|| ProjectCache::new(&clean_root));
 
     use ignore::WalkBuilder;
+    let root_for_filter = clean_root.clone();
     let walker = WalkBuilder::new(&clean_root)
-        .hidden(true)
+        .hidden(false)
         .git_ignore(true)
         .git_global(true)
         .git_exclude(true)
+        .filter_entry(move |entry| {
+            if entry.depth() == 0 {
+                return true;
+            }
+            match relative_to_root(entry.path(), &root_for_filter) {
+                Some(rel) => !should_ignore(Path::new(&rel)),
+                None => true,
+            }
+        })
         .build();
 
     let mut seen_rel_paths = HashSet::new();
@@ -271,21 +414,28 @@ pub fn load_or_scan_project(store: &Arc<CodeStore>, root: &Path) -> WarmStartupS
         };
 
         let path = entry.path();
-        if !path.is_file() || should_ignore(path) {
+        if !path.is_file() {
             continue;
         }
-
-        let lang = match SupportedLanguage::from_path(path) {
-            Some(l) => l,
-            None => continue,
-        };
 
         let rel_str = match relative_to_root(path, &clean_root) {
             Some(r) => r,
             None => continue,
         };
+        if should_ignore(Path::new(&rel_str)) {
+            continue;
+        }
 
-        seen_rel_paths.insert(rel_str.clone());
+        let code_lang = SupportedLanguage::from_path(path);
+        let non_code_kind = if code_lang.is_none() {
+            is_supported_non_code(path)
+        } else {
+            None
+        };
+
+        if code_lang.is_none() && non_code_kind.is_none() {
+            continue;
+        }
 
         let metadata = match entry.metadata() {
             Ok(m) => m,
@@ -298,34 +448,43 @@ pub fn load_or_scan_project(store: &Arc<CodeStore>, root: &Path) -> WarmStartupS
         let mtime_nanos = get_mtime_nanos(&metadata);
         let file_size = metadata.len();
 
+        if non_code_kind.is_some() && file_size > MAX_NON_CODE_BYTES {
+            continue;
+        }
+
+        seen_rel_paths.insert(rel_str.clone());
+
         let is_cache_hit = if let Some(cached) = project_cache.files.get(&rel_str) {
             cached.mtime_nanos == mtime_nanos && cached.file_size == file_size
         } else {
             false
         };
 
-        if is_cache_hit {
-            let cached = project_cache.files.get(&rel_str).unwrap();
-            store.update_file_full(
-                &rel_str,
-                cached.symbols.clone(),
-                cached.imports.clone(),
-                cached.types.clone(),
-                cached.entrypoints.clone(),
-            );
-            cached_count += 1;
-        } else {
-            if let Ok(content) = fs::read_to_string(path) {
-                let parsed = parse_file_result(&rel_str, &content, lang).unwrap_or_else(|_| {
-                    ParsedFileResult {
-                        symbols: Vec::new(),
-                        callers: HashMap::new(),
-                        imports: Vec::new(),
-                        types: Vec::new(),
-                        entrypoints: Vec::new(),
-                    }
-                });
+        if let Some(lang) = code_lang {
+            if is_cache_hit {
+                let cached = project_cache.files.get(&rel_str).unwrap();
+                store.update_file_full(
+                    &rel_str,
+                    cached.symbols.clone(),
+                    cached.imports.clone(),
+                    cached.types.clone(),
+                    cached.entrypoints.clone(),
+                );
+                if let Some(info) = &cached.file_info {
+                    store.update_file_info(&rel_str, info.clone());
+                }
+                cached_count += 1;
+            } else if let Ok(content) = fs::read_to_string(path) {
+                let parsed = parse_file_result(&rel_str, &content, lang).unwrap_or_default();
                 let hash = compute_fnv1a_hash(content.as_bytes());
+                let info = FileInfo {
+                    relative_path: rel_str.clone(),
+                    kind: FileKind::Code,
+                    language: lang.name().to_string(),
+                    line_count: parsed.line_count,
+                    module_doc: parsed.module_doc.clone(),
+                    highlights: Vec::new(),
+                };
 
                 let entry = FileCacheEntry {
                     relative_path: rel_str.clone(),
@@ -336,9 +495,40 @@ pub fn load_or_scan_project(store: &Arc<CodeStore>, root: &Path) -> WarmStartupS
                     imports: parsed.imports.clone(),
                     types: parsed.types.clone(),
                     entrypoints: parsed.entrypoints.clone(),
+                    file_info: Some(info),
                 };
 
                 store.update_file_result(&rel_str, parsed);
+                project_cache.files.insert(rel_str, entry);
+                reparsed_count += 1;
+            }
+        } else if let Some(kind) = non_code_kind {
+            if is_cache_hit {
+                if let Some(info) = project_cache
+                    .files
+                    .get(&rel_str)
+                    .and_then(|c| c.file_info.clone())
+                {
+                    store.update_non_code_file(&rel_str, info);
+                    cached_count += 1;
+                    continue;
+                }
+            }
+            if let Ok(content) = fs::read_to_string(path) {
+                let info = parse_non_code_file(&rel_str, &content, kind);
+                let hash = compute_fnv1a_hash(content.as_bytes());
+                let entry = FileCacheEntry {
+                    relative_path: rel_str.clone(),
+                    mtime_nanos,
+                    file_size,
+                    content_hash: Some(hash),
+                    symbols: Vec::new(),
+                    imports: Vec::new(),
+                    types: Vec::new(),
+                    entrypoints: Vec::new(),
+                    file_info: Some(info.clone()),
+                };
+                store.update_non_code_file(&rel_str, info);
                 project_cache.files.insert(rel_str, entry);
                 reparsed_count += 1;
             }
@@ -444,6 +634,14 @@ mod tests {
             imports: vec![imp],
             types: vec![ty],
             entrypoints: vec![ep],
+            file_info: Some(FileInfo {
+                relative_path: "src/test.rs".to_string(),
+                kind: FileKind::Code,
+                language: "Rust".to_string(),
+                line_count: 10,
+                module_doc: Some("Test module".to_string()),
+                highlights: Vec::new(),
+            }),
         };
         cache.files.insert("src/test.rs".to_string(), entry);
 
@@ -490,6 +688,61 @@ mod tests {
 
         let loaded = load_cache(&temp_dir);
         assert!(loaded.is_none());
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_cache_v3_non_code_and_single_file_refresh() {
+        let temp_dir = std::env::temp_dir().join(format!("mapcode_test_v3_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(temp_dir.join(".github").join("workflows")).unwrap();
+        fs::create_dir_all(temp_dir.join("src")).unwrap();
+
+        fs::write(
+            temp_dir.join("README.md"),
+            "# Demo\n\nA fast demo project.\n\n## Setup\n",
+        )
+        .unwrap();
+        fs::write(
+            temp_dir.join(".github").join("workflows").join("ci.yml"),
+            "name: CI\non:\n  push:\njobs:\n  test:\n    runs-on: ubuntu-latest\n",
+        )
+        .unwrap();
+        fs::write(
+            temp_dir.join("src").join("lib.rs"),
+            "//! Core library module\npub fn greet() {}\n",
+        )
+        .unwrap();
+
+        let store = Arc::new(CodeStore::new(temp_dir.clone()));
+        let stats = load_or_scan_project(&store, &temp_dir);
+        assert!(!stats.warm);
+        assert_eq!(stats.total_indexed, 3);
+        assert!(store.get_file_info("README.md").is_some());
+        assert!(store.get_file_info(".github/workflows/ci.yml").is_some());
+        let lib_info = store.get_file_info("src/lib.rs").unwrap();
+        assert_eq!(lib_info.module_doc.as_deref(), Some("Core library module"));
+        assert_eq!(lib_info.line_count, 2);
+
+        // Single-file update on README.md
+        fs::write(
+            temp_dir.join("README.md"),
+            "# Demo Updated\n\nUpdated description line.\n",
+        )
+        .unwrap();
+        let updated = update_single_file_cache(&temp_dir, &temp_dir.join("README.md")).unwrap();
+        assert!(updated);
+
+        // Warm reload into a fresh store sees updated metadata
+        let store2 = Arc::new(CodeStore::new(temp_dir.clone()));
+        let stats2 = load_or_scan_project(&store2, &temp_dir);
+        assert!(stats2.warm);
+        assert_eq!(stats2.cached_files, 3);
+        assert_eq!(
+            store2.get_file_info("README.md").unwrap().module_doc.as_deref(),
+            Some("Updated description line.")
+        );
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

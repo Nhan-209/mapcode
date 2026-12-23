@@ -192,6 +192,7 @@ mod tests {
                     },
                 ],
                 entrypoints: vec![],
+                ..Default::default()
             },
         );
 

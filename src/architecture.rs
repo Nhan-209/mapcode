@@ -235,6 +235,7 @@ mod tests {
                 imports: vec![],
                 types: vec![],
                 entrypoints: vec![],
+                ..Default::default()
             },
         );
 

@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 mod architecture;
 mod cache;
+mod config_parser;
 mod dependency;
 mod entrypoint;
 mod format;

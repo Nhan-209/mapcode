@@ -6,6 +6,7 @@ use std::sync::mpsc::channel;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use notify::{recommended_watcher, Event, RecommendedWatcher, RecursiveMode, Watcher};
 
+use crate::config_parser::{is_supported_non_code, parse_non_code_file, MAX_NON_CODE_BYTES};
 use crate::parser::{parse_file_result, SupportedLanguage};
 use crate::store::CodeStore;
 
@@ -52,6 +53,9 @@ pub fn should_ignore(path: &Path) -> bool {
     for component in path.components() {
         let s = component.as_os_str().to_string_lossy();
         if s.starts_with('.') && s != "." && s != ".." {
+            if s == ".github" {
+                continue;
+            }
             return true;
         }
         if s == "target"
@@ -90,11 +94,22 @@ pub fn scan_and_index_project(store: &Arc<CodeStore>, root: &Path) -> usize {
     use ignore::WalkBuilder;
     eprintln!("[MapCode] Scanning repository at: {}", root.display());
 
-    let walker = WalkBuilder::new(root)
-        .hidden(true)
+    let clean_root = strip_unc_prefix(root);
+    let root_for_filter = clean_root.clone();
+    let walker = WalkBuilder::new(&clean_root)
+        .hidden(false)
         .git_ignore(true)
         .git_global(true)
         .git_exclude(true)
+        .filter_entry(move |entry| {
+            if entry.depth() == 0 {
+                return true;
+            }
+            match relative_to_root(entry.path(), &root_for_filter) {
+                Some(rel) => !should_ignore(Path::new(&rel)),
+                None => true,
+            }
+        })
         .build();
 
     let mut indexed_count = 0;
@@ -102,12 +117,27 @@ pub fn scan_and_index_project(store: &Arc<CodeStore>, root: &Path) -> usize {
         match result {
             Ok(entry) => {
                 let path = entry.path();
-                if path.is_file() && !should_ignore(path) {
+                if path.is_file() {
+                    let rel_str = match relative_to_root(path, &clean_root) {
+                        Some(r) => r,
+                        None => continue,
+                    };
+                    if should_ignore(Path::new(&rel_str)) {
+                        continue;
+                    }
                     if let Some(lang) = SupportedLanguage::from_path(path) {
                         if let Ok(content) = fs::read_to_string(path) {
-                            if let Some(rel_str) = relative_to_root(path, root) {
-                                if let Ok(parsed) = parse_file_result(&rel_str, &content, lang) {
-                                    store.update_file_result(&rel_str, parsed);
+                            if let Ok(parsed) = parse_file_result(&rel_str, &content, lang) {
+                                store.update_file_result(&rel_str, parsed);
+                                indexed_count += 1;
+                            }
+                        }
+                    } else if let Some(kind) = is_supported_non_code(path) {
+                        if let Ok(meta) = fs::metadata(path) {
+                            if meta.len() <= MAX_NON_CODE_BYTES {
+                                if let Ok(content) = fs::read_to_string(path) {
+                                    let info = parse_non_code_file(&rel_str, &content, kind);
+                                    store.update_non_code_file(&rel_str, info);
                                     indexed_count += 1;
                                 }
                             }
@@ -183,7 +213,7 @@ fn handle_event(
             continue;
         }
 
-        // Case 2: File is present and supported language
+        // Case 2: File is present and supported (code or non-code)
         if path.is_file() {
             if let Some(lang) = SupportedLanguage::from_path(&path) {
                 let metadata = match fs::metadata(&path) {
@@ -229,6 +259,29 @@ fn handle_event(
                         Err(e) => {
                             eprintln!("[MapCode Watcher] Failed to parse '{}': {}", rel_str, e);
                         }
+                    }
+                }
+            } else if let Some(kind) = is_supported_non_code(&path) {
+                let metadata = match fs::metadata(&path) {
+                    Ok(m) => m,
+                    Err(_) => continue,
+                };
+                let size = metadata.len();
+                if size > MAX_NON_CODE_BYTES {
+                    continue;
+                }
+                let mtime = get_mtime_nanos(&metadata);
+                if let Some(&(last_mtime, last_size)) = last_mtimes.get(&rel_str) {
+                    if last_mtime == mtime && last_size == size {
+                        continue;
+                    }
+                }
+                if let Some(content) = read_file_with_micro_retry(&path) {
+                    let info = parse_non_code_file(&rel_str, &content, kind);
+                    store.update_non_code_file(&rel_str, info);
+                    last_mtimes.insert(rel_str.clone(), (mtime, size));
+                    if let Some(deb) = debouncer {
+                        deb.notify_dirty();
                     }
                 }
             }
@@ -417,6 +470,7 @@ mod tests {
         assert!(should_ignore(Path::new("my_project/src/app.rs.swp")));
         assert!(should_ignore(Path::new("my_project/src/4913")));
         assert!(!should_ignore(Path::new("my_project/src/lib.rs")));
+        assert!(!should_ignore(Path::new("my_project/.github/workflows/ci.yml")));
     }
 
     #[test]

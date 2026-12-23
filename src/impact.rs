@@ -206,6 +206,7 @@ mod tests {
                     line: 12,
                     route_or_cmd: Some("GET /api/calc".to_string()),
                 }],
+                ..Default::default()
             },
         );
 

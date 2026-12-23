@@ -106,6 +106,7 @@ mod tests {
                         route_or_cmd: Some("GET /api/users".to_string()),
                     },
                 ],
+                ..Default::default()
             },
         );
 

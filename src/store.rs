@@ -4,8 +4,8 @@ use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
 
 pub use crate::parser::{
-    parse_file_result, Entrypoint, ImportItem, ParsedFileResult,
-    SupportedLanguage, Symbol, SymbolKind, SymbolRef, TypeRelation,
+    parse_file_result, Entrypoint, FileHighlight, FileInfo, FileKind, ImportItem,
+    ParsedFileResult, SupportedLanguage, Symbol, SymbolKind, SymbolRef, TypeRelation,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -94,6 +94,7 @@ pub struct CodeStore {
     type_relations: DashMap<String, Vec<TypeRelation>>,
     file_entrypoints: DashMap<String, Vec<Entrypoint>>,
     file_meta: DashMap<String, FileMeta>,
+    file_info: DashMap<String, FileInfo>,
 }
 
 impl CodeStore {
@@ -108,6 +109,7 @@ impl CodeStore {
             type_relations: DashMap::new(),
             file_entrypoints: DashMap::new(),
             file_meta: DashMap::new(),
+            file_info: DashMap::new(),
         }
     }
 
@@ -128,6 +130,7 @@ impl CodeStore {
         self.type_relations.clear();
         self.file_entrypoints.clear();
         self.file_meta.clear();
+        self.file_info.clear();
     }
 
     pub fn remove_file(&self, relative_path: &str) {
@@ -160,6 +163,7 @@ impl CodeStore {
         }
 
         self.file_entrypoints.remove(relative_path);
+        self.file_info.remove(relative_path);
     }
 
     /// Removes a single file or an entire directory prefix from all collections.
@@ -167,12 +171,17 @@ impl CodeStore {
         self.remove_file(relative_path);
 
         let prefix = format!("{}/", relative_path.trim_end_matches('/'));
-        let files_to_remove: Vec<String> = self
+        let mut files_to_remove: HashSet<String> = self
             .file_symbols
             .iter()
             .filter(|entry| entry.key().starts_with(&prefix))
             .map(|entry| entry.key().clone())
             .collect();
+        for entry in self.file_info.iter() {
+            if entry.key().starts_with(&prefix) {
+                files_to_remove.insert(entry.key().clone());
+            }
+        }
 
         for file in files_to_remove {
             self.remove_file(&file);
@@ -220,8 +229,56 @@ impl CodeStore {
                 .insert(relative_path.to_string(), result.entrypoints);
         }
 
+        let language = SupportedLanguage::from_path(Path::new(relative_path))
+            .map(|l| l.name().to_string())
+            .unwrap_or_else(|| "Code".to_string());
+        let inferred_lines = if result.line_count > 0 {
+            result.line_count
+        } else {
+            result.symbols.iter().map(|s| s.end_line).max().unwrap_or(0)
+        };
+        self.file_info.insert(
+            relative_path.to_string(),
+            FileInfo {
+                relative_path: relative_path.to_string(),
+                kind: FileKind::Code,
+                language,
+                line_count: inferred_lines,
+                module_doc: result.module_doc,
+                highlights: Vec::new(),
+            },
+        );
+
         self.file_symbols
             .insert(relative_path.to_string(), result.symbols);
+    }
+
+    /// Updates or inserts `FileInfo` metadata for an already indexed file.
+    pub fn update_file_info(&self, relative_path: &str, info: FileInfo) {
+        self.file_info.insert(relative_path.to_string(), info);
+    }
+
+    /// Atomically indexes a non-code config/docs/CI/schema file.
+    pub fn update_non_code_file(&self, relative_path: &str, info: FileInfo) {
+        self.remove_file(relative_path);
+        self.file_info.insert(relative_path.to_string(), info);
+    }
+
+    pub fn get_file_info(&self, path: &str) -> Option<FileInfo> {
+        let root = self.root_path();
+        let clean = clean_relative_path(&root, path);
+        self.file_info.get(&clean).map(|v| v.clone())
+    }
+
+    pub fn get_all_file_info(&self) -> Vec<(String, FileInfo)> {
+        self.file_info
+            .iter()
+            .map(|e| (e.key().clone(), e.value().clone()))
+            .collect()
+    }
+
+    pub fn total_indexed_files(&self) -> usize {
+        self.file_info.len().max(self.file_symbols.len())
     }
 
     /// Full multi-index atomic update.
@@ -239,6 +296,7 @@ impl CodeStore {
             imports: new_imports,
             types: new_types,
             entrypoints: new_entrypoints,
+            ..Default::default()
         };
         self.update_file_result(relative_path, result);
     }
@@ -1030,6 +1088,7 @@ mod tests {
             imports: vec![import],
             types: vec![type_rel],
             entrypoints: vec![entrypoint],
+            ..Default::default()
         };
 
         store.update_file_result("src/calc.rs", result);

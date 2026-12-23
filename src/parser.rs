@@ -99,14 +99,228 @@ pub struct Entrypoint {
     pub route_or_cmd: Option<String>,
 }
 
-/// Aggregated multi-dimensional AST extraction result for a single source file.
+/// High-level category of an indexed file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileKind {
+    Code,
+    Config,
+    Doc,
+    Schema,
+    Ci,
+}
+
+/// Key item or heading extracted from a non-code file with its 1-indexed line number.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileHighlight {
+    pub label: String,
+    pub line: usize,
+}
+
+/// Deterministic summary metadata for any indexed file (code or non-code).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileInfo {
+    pub relative_path: String,
+    pub kind: FileKind,
+    pub language: String,
+    pub line_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub module_doc: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub highlights: Vec<FileHighlight>,
+}
+
+/// Safely truncates a UTF-8 string to at most `max_chars` characters.
+pub fn truncate_utf8(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let truncated: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+    format!("{}…", truncated.trim_end())
+}
+
+/// Extracts the leading module-level documentation comment from source code.
+pub fn extract_module_doc(source: &str, lang: SupportedLanguage) -> Option<String> {
+    let lines: Vec<&str> = source.lines().collect();
+    if lines.is_empty() {
+        return None;
+    }
+
+    match lang {
+        SupportedLanguage::Rust => {
+            for line in lines.iter().take(25) {
+                let t = line.trim();
+                if t.is_empty() || t.starts_with("#![") {
+                    continue;
+                }
+                if let Some(rest) = t.strip_prefix("//!") {
+                    let clean = rest.trim();
+                    if !clean.is_empty() {
+                        return Some(truncate_utf8(clean, 120));
+                    }
+                    continue;
+                }
+                if let Some(rest) = t.strip_prefix("//") {
+                    let clean = rest.trim_start_matches('/').trim();
+                    if !clean.is_empty() {
+                        return Some(truncate_utf8(clean, 120));
+                    }
+                    continue;
+                }
+                if t.starts_with("/*!") || t.starts_with("/*") {
+                    let cleaned = t
+                        .trim_start_matches("/*!")
+                        .trim_start_matches("/**")
+                        .trim_start_matches("/*")
+                        .trim_end_matches("*/")
+                        .trim();
+                    if !cleaned.is_empty() {
+                        return Some(truncate_utf8(cleaned, 120));
+                    }
+                    continue;
+                }
+                break;
+            }
+            None
+        }
+        SupportedLanguage::Python => {
+            let mut in_triple: Option<&str> = None;
+            for line in lines.iter().take(25) {
+                let t = line.trim();
+                if let Some(delim) = in_triple {
+                    let clean = t.trim_end_matches(delim).trim();
+                    if !clean.is_empty() {
+                        return Some(truncate_utf8(clean, 120));
+                    }
+                    if t.ends_with(delim) {
+                        break;
+                    }
+                    continue;
+                }
+                if t.is_empty() || t.starts_with("#!") || t.starts_with("# -*-") {
+                    continue;
+                }
+                for delim in ["\"\"\"", "'''"] {
+                    if let Some(rest) = t.strip_prefix(delim) {
+                        let inner = rest.strip_suffix(delim).unwrap_or(rest).trim();
+                        if !inner.is_empty() {
+                            return Some(truncate_utf8(inner, 120));
+                        }
+                        if !rest.ends_with(delim) {
+                            in_triple = Some(delim);
+                        }
+                        break;
+                    }
+                }
+                if in_triple.is_some() {
+                    continue;
+                }
+                if let Some(rest) = t.strip_prefix('#') {
+                    let clean = rest.trim();
+                    if !clean.is_empty() {
+                        return Some(truncate_utf8(clean, 120));
+                    }
+                    continue;
+                }
+                break;
+            }
+            None
+        }
+        SupportedLanguage::Lua => {
+            for line in lines.iter().take(20) {
+                let t = line.trim();
+                if t.is_empty() {
+                    continue;
+                }
+                if let Some(rest) = t.strip_prefix("--[[") {
+                    let clean = rest.trim_end_matches("]]").trim();
+                    if !clean.is_empty() {
+                        return Some(truncate_utf8(clean, 120));
+                    }
+                    continue;
+                }
+                if let Some(rest) = t.strip_prefix("--") {
+                    let clean = rest.trim_start_matches('-').trim();
+                    if !clean.is_empty() {
+                        return Some(truncate_utf8(clean, 120));
+                    }
+                    continue;
+                }
+                break;
+            }
+            None
+        }
+        SupportedLanguage::JavaScript
+        | SupportedLanguage::TypeScript
+        | SupportedLanguage::Tsx
+        | SupportedLanguage::Go
+        | SupportedLanguage::C
+        | SupportedLanguage::Cpp => {
+            let mut in_block = false;
+            for line in lines.iter().take(25) {
+                let t = line.trim();
+                if in_block {
+                    let end = t.contains("*/");
+                    let clean = t
+                        .trim_end_matches("*/")
+                        .trim_start_matches('*')
+                        .trim();
+                    if !clean.is_empty() && !clean.starts_with('@') {
+                        return Some(truncate_utf8(clean, 120));
+                    }
+                    if end {
+                        break;
+                    }
+                    continue;
+                }
+                if t.is_empty()
+                    || t.starts_with("#!")
+                    || t == "\"use strict\";"
+                    || t == "'use strict';"
+                {
+                    continue;
+                }
+                if t.starts_with("/**") || t.starts_with("/*") {
+                    let end = t.ends_with("*/") && t.len() >= 4;
+                    let clean = t
+                        .trim_start_matches("/**")
+                        .trim_start_matches("/*")
+                        .trim_end_matches("*/")
+                        .trim();
+                    if !clean.is_empty() && !clean.starts_with('@') {
+                        return Some(truncate_utf8(clean, 120));
+                    }
+                    if !end {
+                        in_block = true;
+                    }
+                    continue;
+                }
+                if let Some(rest) = t.strip_prefix("//") {
+                    let clean = rest.trim_start_matches('/').trim();
+                    if !clean.is_empty() {
+                        return Some(truncate_utf8(clean, 120));
+                    }
+                    continue;
+                }
+                break;
+            }
+            None
+        }
+    }
+}
+
+/// Aggregated multi-dimensional AST extraction result for a single source file.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ParsedFileResult {
     pub symbols: Vec<Symbol>,
     pub callers: HashMap<String, HashSet<SymbolRef>>,
     pub imports: Vec<ImportItem>,
     pub types: Vec<TypeRelation>,
     pub entrypoints: Vec<Entrypoint>,
+    #[serde(default)]
+    pub line_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module_doc: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -281,12 +495,21 @@ pub fn parse_file_result(
         }
     }
 
+    let line_count = if content.is_empty() {
+        0
+    } else {
+        content.lines().count()
+    };
+    let module_doc = extract_module_doc(content, lang);
+
     Ok(ParsedFileResult {
         symbols,
         callers,
         imports,
         types,
         entrypoints,
+        line_count,
+        module_doc,
     })
 }
 
